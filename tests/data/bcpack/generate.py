@@ -124,7 +124,14 @@ def generate(mode, units, seed, reduced, **options):
     symbols = [[rng.randrange(1 << (width - reduction)) for _ in range(units)]
                for width, reduction in zip(widths, reductions)]
     if mode == 1:
-        symbols[1] = [0] * units
+        # Start from zero, then reference the previous block for both endpoint
+        # and index predictors. This keeps the vectors independent of the
+        # shipped dictionary while exercising the 256-block history ring.
+        symbols[0] = [0] * units
+        symbols[1] = [0] + [1] * (units - 1)
+        # Rank symbol 0 maps to 0x55 in the BC1 rank table (one in each
+        # 2-bit pixel position), keeping final-block expectations transparent.
+        symbols[8:12] = [[0] * units for _ in range(4)]
     path = ROOT / f'bc{mode}-{units}-{seed}'
     path.with_suffix('.bin').write_bytes(encode(symbols, widths, reductions, **options))
     path.with_suffix('.lanes').write_bytes(b''.join(map(bytes, symbols)))
@@ -138,24 +145,35 @@ def seed_channels(slot):
 def assemble(symbols):
     blocks = []
     raw = bytearray()
-    for i, (ref, _, *fields) in enumerate(zip(*symbols)):
-        d = 255 - ref // 2 if ref & 1 else ref // 2
-        predictor = ([0] * 6 if d == 0 else
-                     blocks[i-d] if i >= d else seed_channels((i-d) % 256))
+    for i, (ref, ix_ref, *fields) in enumerate(zip(*symbols)):
+        delta = -(ref // 2) - 1 if ref & 1 else ref // 2
+        endpoint_distance = (ix_ref + delta) & 255
+        index_distance = ix_ref
+        predictor = ([0] * 6 if endpoint_distance == 0 else
+                     blocks[i-endpoint_distance] if endpoint_distance <= i else
+                     seed_channels(endpoint_distance - i - 1))
+        index_predictor = ([0] * 16 if index_distance == 0 else
+                           blocks[i-index_distance][6:] if index_distance <= i else
+                           [0] * 16)
         channels = []
         for v, base, w in zip(fields, predictor, BC1[2:8]):
             delta = ~(v >> 1) if v & 1 else v >> 1
             channels.append((base + delta) % (1 << w))
-        blocks.append(channels)
-        for r, g, b in (channels[:3], channels[3:]):
-            raw.extend(struct.pack('<H', r << 11 | g << 5 | b))
-        indices = 0
+        indices = [0] * 16
         for y in range(4):
             for x in range(4):
-                code = fields[6 + 2*(y//2) + x//2]
-                px = (code >> (2 * (2*(y%2) + x%2))) & 3
-                indices |= px << (2 * (4*y + x))
-        raw.extend(struct.pack('<I', indices))
+                position = 4*y + x
+                residual = (0x55 >> (2 * (2*(y%2) + x%2))) & 3
+                indices[position] = (index_predictor[position] + residual) & 3
+        blocks.append(channels + indices)
+        for r, g, b in (channels[:3], channels[3:]):
+            raw.extend(struct.pack('<H', r << 11 | g << 5 | b))
+        packed_indices = 0
+        for y in range(4):
+            for x in range(4):
+                position = 4*y + x
+                packed_indices |= (0, 2, 3, 1)[indices[position]] << (2 * position)
+        raw.extend(struct.pack('<I', packed_indices))
     return bytes(raw)
 
 
@@ -171,16 +189,20 @@ if __name__ == '__main__':
 
     for units, seed, extra in [(1, 8, dict(trim=True)), (16, 9, dict(carry=True))]:
         syms, path = generate(1, units, seed, False, **extra)
-        path.with_suffix('.bc1').write_bytes(assemble(syms))
+        if units > 1:
+            path.with_suffix('.bc1').write_bytes(assemble(syms))
 
     for mode, widths in [(1, BC1), (7, BC7)]:
         units = 8192
         syms = [[0] * units for _ in widths]
         if mode == 1:
+            syms[1] = [0] + [1] * (units - 1)
+            syms[8:12] = [[0] * units for _ in range(4)]
             for i in range(0, units, 511):
                 syms[2][i] = 30
-                syms[8][i] = 5
             for i in range(31, units, 31):
                 syms[0][i] = 2
         path = ROOT / f'bc{mode}-{units}-3.bin'
         path.write_bytes(encode(syms, widths, [0]*len(widths), model=15))
+        if mode == 1:
+            path.with_suffix('.bc1').write_bytes(assemble(syms))

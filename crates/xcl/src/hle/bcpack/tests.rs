@@ -20,8 +20,8 @@ fn large_fixture_symbols(mode: u8, lanes: usize) -> Vec<u8> {
     if mode == 1 {
         for i in (0..8192).step_by(511) {
             s[2 * 8192 + i] = 30;
-            s[8 * 8192 + i] = 5;
         }
+        s[8192 + 1..2 * 8192].fill(1);
         for i in (31..8192).step_by(31) {
             s[i] = 2;
         }
@@ -51,6 +51,17 @@ fn fixtures_decode_to_their_lanes() {
                 assert_eq!(records[unit + j * per], want[j * units + u], "{stem}: unit {u}, lane {j}");
             }
         }
+    }
+}
+
+/// End-to-end BC1 output from the independent fixture encoder in `generate.py`.
+#[test]
+fn bc1_fixtures_decode_to_their_blocks() {
+    for stem in ["bc1-2-0", "bc1-16-1", "bc1-16-9", "bc1-700-2", "bc1-8192-3"] {
+        let src = data(&format!("{stem}.bin")).unwrap();
+        let want = data(&format!("{stem}.bc1")).unwrap();
+        let got = decode(1, &src, want.len()).unwrap_or_else(|e| panic!("{stem}: {e}"));
+        assert_eq!(got, want, "{stem}");
     }
 }
 
