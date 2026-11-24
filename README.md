@@ -13,6 +13,7 @@ Palmetto is a private personal project to port an Xbox Series game to Windows fo
 - The release workspace build and automated test suite completed on the development notebook, which has Intel Iris Xe graphics.
 - The target RX 6600 desktop has not been tested. GPU tests requiring capabilities absent from the notebook were skipped; no game data was configured or included.
 - Palmetto warns when the title's requested memory budget exceeds the adapter's dedicated VRAM and limits urgent title-blocking shader compilations to two by default.
+- The runtime also limits concurrent large driver pipeline builds. `XCL_HUGE_PSO_CONCURRENCY` controls the ordinary large-pipeline lane; the largest builds use a separate lane.
 - The first texture-page pool `CreateHeap` failure logs the adapter's local usage, DXGI budget and available reservation, alongside pool, page and target counts. It does not change the budget or allocation policy.
 - The launcher rejects explicit non-`.exe` files before preparing a run. `inspect` reports malformed import tables explicitly, and preflight warns when wave-lane support could not be queried.
 - `scripts/run-desktop-16gb.ps1` starts XCL with four DXC workers and the urgent compile limit. It preserves environment overrides already set by the user.
@@ -31,6 +32,19 @@ cargo build --release --workspace --jobs 4
 ```
 
 Record the exact machine and report skipped GPU tests separately from tests that ran. See [PORT_STATUS.md](PORT_STATUS.md) for the last measured results and remaining validation.
+
+## Shader and streaming diagnostics
+
+For a local shader pack, these commands export or time one compute record without launching the game:
+
+```powershell
+xcl shaders "D:\path\to\shaders.rpf" --export-hlsl out --record-hash HEX
+xcl shaders "D:\path\to\shaders.rpf" --measure-pso HEX --repeat 3
+```
+
+`XCL_PSO_TRACE=1` logs every driver pipeline compile. `XCL_HUGE_PSO_CONCURRENCY` controls the ordinary large-pipeline lane (default 1, maximum 64); very large pipelines use a separate single-build lane. These controls help measure shader stalls and memory pressure without changing the default HLSL shader backend.
+
+`XCL_DSTORAGE_PARALLEL_DECOMPRESS=1` enables parallel CPU decompression for eligible file-backed zlib requests. It defaults to four workers with a shared 32 MiB staging budget; `XCL_DSTORAGE_WORKERS` and `XCL_DSTORAGE_MEMORY_BUDGET_MIB` adjust those limits. Request completion stays in queue order. This path is opt-in.
 
 See [HANDOFF.md](HANDOFF.md) for the active port milestone. The previous XCL work handoff is retained as a historical note at [docs/HISTORICAL_XCL_HANDOFF_2026-11-20.md](docs/HISTORICAL_XCL_HANDOFF_2026-11-20.md).
 

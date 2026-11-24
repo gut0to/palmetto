@@ -169,3 +169,17 @@ Validation on the development notebook with Intel Iris Xe, not the target RX 660
 - GPU skips: 214 without wave64, 15 without wave32, 2 without mesh shaders, 1 without either wave size, 1 without a GPU with 32- or 64-lane waves, 1 without heap windows, and 1 without wave32/wave64. The `XCL_SAMPLE_*` variables were unset.
 
 This reduces a measured shader-translation memory spike relevant to the game's retail shader pack, but it does not establish lower total game memory use, successful world loading, or gameplay on the RX 6600. No game files were used. AI-assisted: AI tools helped review the upstream change, port the implementation, add the regression test, and run validation.
+
+## Latest upstream synchronization
+
+`develop` now incorporates `xcl-dev/xcl` through upstream merge `c4d37bec1bb4286eb373aea963404a23f13401fa` (85 commits after the previous base). This includes the upstream [`#1747`](https://github.com/xcl-dev/xcl/pull/1747) per-heap contiguous tile-pool allocator and [`#1791`](https://github.com/xcl-dev/xcl/pull/1791) `ExecuteIndirect` argument ordering fix, plus opt-in parallel CPU decompression for eligible DirectStorage requests. The parallel path remains disabled by default. Palmetto-specific OOM snapshots, late-page refresh/cancellation, and safe allocation checks remain in place. The cubemap regression test compares tile identities using a test-only helper compatible with the new allocator.
+
+Validation ran on the development notebook with Intel Iris Xe, not the RX 6600:
+
+- `cargo build --release --workspace --jobs 4`: completed successfully in 3m01s; the Windows linker emitted a warning for `testgame-mw`.
+- `cargo test -p xcl --lib --quiet -- --test-threads=1`: 929 passed, 0 failed, 23 ignored.
+- `scripts/test.ps1`: completed without test failures; the remaining workspace test binaries also passed. The script does not print an aggregate workspace total.
+- GPU tests skipped on this adapter: 215 without wave64, 18 without a GPU with 32-lane waves, 15 without wave32, 2 without mesh shaders, 1 without either wave size, 1 without a GPU with 32- or 64-lane waves, 1 without heap windows, and 1 without wave32/wave64. One test also skipped because Windows Developer Mode or a compatible SDK component was unavailable.
+- The `XCL_SAMPLE_*` variables were unset, so tests requiring game samples were skipped.
+
+Review caught and fixed two integration issues before the merge: the parallel zlib path now matches sequential error handling when `intermediate_size` is zero, while the existing explicit-size case still zero-pads the destination; and the tile allocator rechecks cooling after each heap attempt, including a failed `CreateHeap`, before failing the batch. Regression tests cover both. The upstream allocator also removed `tile_mappings_for`, so a test-only helper was restored for the cubemap identity test. The RX 6600 is still not tested, and these results do not establish gameplay or streaming stability on the target desktop. AI-assisted: AI tools helped reconcile upstream changes, preserve the Palmetto-specific behavior, and run validation.
