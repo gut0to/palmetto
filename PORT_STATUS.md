@@ -117,3 +117,20 @@ Validation on the development notebook (Intel Iris Xe, not the target RX 6600):
 - The synthetic page-pool snapshot test passed. No game data was used.
 
 This instrumentation only runs when page-pool `CreateHeap` fails. A device removal without a preceding heap failure or a TDR is outside its scope; capture `XCL_DRED=1` separately for those cases. A real streaming run on the RX 6600 is still needed to correlate the diagnostics with the failure. This does not validate gameplay or change allocation behavior.
+
+## Experimental direct RDNA2-to-DXIL backend
+
+`develop` now includes the complete XCL upstream merge containing [PR #1426](https://github.com/xcl-dev/xcl/pull/1426), through upstream `c160d86ef2efe3a07e4dfb473e4fa72eafb413c0`. The backend translates supported RDNA2 shaders directly to DXIL without generating HLSL or invoking DXC at runtime. It is opt-in and disabled by default: `XCL_DIRECT_DXIL=1` routes compute and mesh compute shaders, while `XCL_DIRECT_DXIL=all` also routes vertex and pixel shaders. Unsupported translations fall back to HLSL/DXC, and the disk cache uses a separate backend identity.
+
+Coverage and gameplay on the target are not established. Upstream follow-up testing reports AMD driver/process failures for some direct-DXIL shaders, and further support work remains open. The RX 6600 / 16 GB system has not been tested. Keep the default backend as the baseline; do not combine this route with `XCL_HEAP_WINDOWS=1`, which uses the HLSL fallback. The direct backend is not claimed to reduce memory use or improve performance or stability.
+
+AI-assisted: GPT-6 helped assess upstream PR #1426, integrate the merged upstream snapshot into `develop`, and document the opt-in path and validation limits. No default routing was changed.
+
+Validation on the development notebook with Intel Iris Xe, not the RX 6600:
+
+- `cargo build --release --workspace --jobs 4`: completed successfully in 5m11s. The build emitted a linker warning for `testgame-mw`; no build errors occurred.
+- `scripts/test.ps1`: exit code 0. The workspace test run completed with 871 passed, 0 failed, and 42 ignored across 20 test binaries. GPU tests skipped on this adapter: 214 without wave64, 15 without wave32, 2 without mesh shaders, 1 without either wave size, 1 without a GPU with 32- or 64-lane waves, 1 without heap windows, and 1 without wave32/wave64. Game-data sample variables were not set.
+- `cargo test --workspace -- --test-threads=4`: exit code 0; 871 passed, 0 failed, 42 ignored across 20 test binaries.
+- With `XCL_DIRECT_DXIL=1`, `cargo test -p xcl --lib gpu::recomp::tests -- --test-threads=1 --quiet`: 120 passed, 0 failed, 17 ignored. With `XCL_DIRECT_DXIL=all`, the same focused command also had 120 passed, 0 failed, 17 ignored. Cases requiring wave64 were skipped inside the tests because this notebook's adapter does not support it.
+
+These checks verify compilation, translator validation, and the test cases available on this notebook. They do not verify live direct-DXIL execution on an AMD GPU, performance, memory use, game compatibility, or gameplay stability on the target desktop. Keep both direct modes opt-in pending an RX 6600 test; no runtime default was changed.
