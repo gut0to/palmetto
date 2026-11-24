@@ -1500,10 +1500,15 @@ unsafe extern "system" fn queue_submit(p: *mut c_void) {
 /// executed) whose tag matches (`tag & mask == value`) are skipped without error.
 unsafe extern "system" fn queue_cancel(p: *mut c_void, mask: u64, value: u64) {
     let q = queue(p);
-    let cutoff = {
+    let (cutoff, pending) = {
         let mut pend = q.pending.lock().unwrap();
         pend.entries.retain(|e| !matches!(e, Entry::Request { req, .. } | Entry::Refused { req, .. } if req.tag & mask == value));
-        pend.next_seq.saturating_sub(1)
+        pend.late = pend
+            .entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Request { dest_pages: Some(pages), .. } if pages.contains(&0)))
+            .count();
+        (pend.next_seq.saturating_sub(1), (pend.entries.len(), pend.late))
     };
     if cutoff == 0 {
         return;
@@ -1514,6 +1519,8 @@ unsafe extern "system" fn queue_cancel(p: *mut c_void, mask: u64, value: u64) {
     } else {
         rules.push(CancelRule { up_to_seq: cutoff, mask, value });
     }
+    drop(rules);
+    q.submit_if_half_full(pending);
 }
 
 unsafe extern "system" fn queue_close(p: *mut c_void) {
@@ -1933,6 +1940,84 @@ mod tests {
 
             queue_release(q);
             status_release(s);
+        }
+    }
+
+    #[test]
+    fn cancelling_the_last_late_page_request_resumes_a_half_full_queue() {
+        if crate::gpu::uma::get().is_none() {
+            return;
+        }
+        unsafe {
+            let mut factory = std::ptr::null_mut();
+            assert_eq!(DStorageGetFactory(&IID_FACTORY, &mut factory), S_OK);
+            let factory_vtbl = *(factory as *const *const usize);
+            let create_queue: unsafe extern "system" fn(*mut c_void, *const u8, *const GUID, *mut *mut c_void) -> HRESULT = std::mem::transmute(*factory_vtbl.add(3));
+            let create_status: unsafe extern "system" fn(*mut c_void, u32, *const u8, *const GUID, *mut *mut c_void) -> HRESULT = std::mem::transmute(*factory_vtbl.add(5));
+
+            let mut desc = [0u8; 0x18];
+            desc[0..4].copy_from_slice(&1u32.to_le_bytes());
+            desc[8..10].copy_from_slice(&2u16.to_le_bytes());
+            desc[10] = 2;
+            let mut q = std::ptr::null_mut();
+            assert_eq!(create_queue(factory, desc.as_ptr(), &IID_QUEUE, &mut q), S_OK);
+            let mut s = std::ptr::null_mut();
+            assert_eq!(create_status(factory, 1, std::ptr::null(), &IID_STATUS_ARRAY, &mut s), S_OK);
+
+            let qv = *(q as *const *const usize);
+            let enqueue: unsafe extern "system" fn(*mut c_void, *const u8) = std::mem::transmute(*qv.add(3));
+            let status: unsafe extern "system" fn(*mut c_void, *mut c_void, u32) = std::mem::transmute(*qv.add(4));
+            let cancel: unsafe extern "system" fn(*mut c_void, u64, u64) = std::mem::transmute(*qv.add(7));
+            let sv = *(s as *const *const usize);
+            let complete: unsafe extern "system" fn(*mut c_void, u32) -> bool = std::mem::transmute(*sv.add(3));
+
+            let source = [0x5Au8; 16];
+            let table = Box::new([0usize]);
+            let late = request_ex(
+                SOURCE_MEMORY_BIT | DEST_PHYS_PAGES_BIT,
+                table.as_ptr() as u64,
+                0,
+                source.len() as u32,
+                source.as_ptr() as u64,
+                0,
+                source.len() as u32,
+                0,
+                0x1001,
+            );
+            enqueue(q, late.as_ptr());
+
+            let ready_source = [0xA5u8; 16];
+            let mut ready_destination = [0u8; 16];
+            let ready = request_ex(
+                SOURCE_MEMORY_BIT,
+                ready_destination.as_mut_ptr() as u64,
+                0,
+                ready_destination.len() as u32,
+                ready_source.as_ptr() as u64,
+                0,
+                ready_source.len() as u32,
+                0,
+                0x2001,
+            );
+            enqueue(q, ready.as_ptr());
+            status(q, s, 0);
+            assert_eq!(queue(q).pending.lock().unwrap().late, 1);
+
+            cancel(q, 0xF000, 0x1000);
+
+            let start = std::time::Instant::now();
+            while !complete(s, 0) && start.elapsed() < std::time::Duration::from_secs(1) {
+                std::thread::yield_now();
+            }
+            let completed = complete(s, 0);
+            let late_count = queue(q).pending.lock().unwrap().late;
+            queue_close(q);
+            queue_release(q);
+            status_release(s);
+
+            assert_eq!(late_count, 0, "cancelling the last late request must clear the deferral count");
+            assert!(completed, "the remaining half-full queue must submit after cancellation");
+            assert_eq!(ready_destination, ready_source, "the ready request left behind by cancellation must execute");
         }
     }
 

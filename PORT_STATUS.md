@@ -89,6 +89,20 @@ Validation ran on the Windows notebook with Intel Iris Xe, not the RX 6600:
 
 These results validate DirectStorage bounds and error handling; they do not validate total game memory pressure, gameplay, or stability on the target desktop.
 
+## DirectStorage late-page cancellation
+
+`develop` includes the late destination-page handling from upstream [PR #549](https://github.com/xcl-dev/xcl/pull/549), which remains open as a draft: half-full queues wait for the title's `Submit` when a physical destination page array still contains zero, then reread the array on the title thread. Commit `d51da68` also rechecks that condition under the pending-queue lock before an automatic submit. This addresses the `0x89240009` late-page failures reported during streaming; it is separate from texture-pool OOM and does not prove gameplay stability.
+
+This update fixes cancellation of the last late-page request. `queue_cancel` recalculates the pending late-request count and reevaluates the half-full threshold, so ready requests left in the queue are submitted. The regression test failed before the fix (`late` remained 1) and passed after it; it checks that a ready request left behind is actually executed.
+
+Validation on the Intel Iris Xe development notebook, not the RX 6600:
+
+- `cargo test -p xcl --lib hle::dstorage::tests -- --test-threads=1`: 24 passed, 0 failed.
+- `cargo build --release --workspace --jobs 4`: exit code 0.
+- `scripts/test.ps1`: exit code 0; across 20 test binaries, 789 passed, 0 failed, 41 ignored. GPU skips: 210 without wave64, 1 without heap windows, and 1 without a GPU with 32- or 64-lane waves. Game-data samples were not configured.
+
+The upstream reports for PR #549 include results from NVIDIA systems; AMD was not tested there. A run on the target RX 6600 remains necessary.
+
 ## Texture page-pool OOM diagnostics
 
 Upstream issue [#1337](https://github.com/xcl-dev/xcl/issues/1337) reports world-streaming failures on an 8 GB GPU with 16 GB system RAM. Lowering `title_memory_mb` changed the failure mode but did not eliminate it, so Palmetto does not change the budget or reclaim pages whose lifetime is still owned by the title.
