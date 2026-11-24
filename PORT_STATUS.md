@@ -4,9 +4,9 @@ Atualizado em 24/11/2026.
 
 ## Base escolhida
 
-A pasta deste repositório é uma cópia de trabalho do XCL. Ele foi escolhido como base porque já implementa uma camada Xbox Series para Windows, recompila shaders RDNA2 para HLSL/DXIL e tem caminhos funcionais para títulos e testes sintéticos. O código do VIctory que já pode ser reutilizado aparece no XCL como o decoder BCpack com autorização específica do autor. Não copiei o VIctory inteiro nem fiz mistura de licenças.
+Palmetto é um projeto pessoal novo de port do jogo Xbox Series para Windows. O runtime atual é baseado no XCL, que já implementa carregamento do executável, APIs Xbox, DirectStorage, D3D12 e recompilação de shaders RDNA2. A identidade e o objetivo do repositório são Palmetto, embora pacotes e binários herdados ainda usem o nome upstream `xcl`. O decoder BCPack herdado do XCL tem autorização específica do autor VIctory; isso não autoriza copiar outros componentes do VIctory. Não misture licenças nem remova avisos de proveniência.
 
-O checkout VIctory usado na auditoria ficou fora do repositório. A licença herdada do XCL é GPL-2.0-only; a do VIctory é GPL-3.0-or-later. O THIRD_PARTY.md registra a permissão específica para o decoder BCPack, não uma autorização geral. Consulte SOURCES.md para as citações e THIRD_PARTY.md para o registro completo.
+O checkout VIctory usado na auditoria ficou fora do repositório. A licença herdada do XCL é GPL-2.0-only; a do VIctory é GPL-3.0-or-later. `THIRD_PARTY.md` registra a permissão específica para o decoder BCPack, não uma autorização geral. Consulte `BASE_PROJECTS.md` para as citações e `THIRD_PARTY.md` para o registro completo.
 
 ## Hardware-alvo
 
@@ -134,3 +134,9 @@ Validation on the development notebook with Intel Iris Xe, not the RX 6600:
 - With `XCL_DIRECT_DXIL=1`, `cargo test -p xcl --lib gpu::recomp::tests -- --test-threads=1 --quiet`: 120 passed, 0 failed, 17 ignored. With `XCL_DIRECT_DXIL=all`, the same focused command also had 120 passed, 0 failed, 17 ignored. Cases requiring wave64 were skipped inside the tests because this notebook's adapter does not support it.
 
 These checks verify compilation, translator validation, and the test cases available on this notebook. They do not verify live direct-DXIL execution on an AMD GPU, performance, memory use, game compatibility, or gameplay stability on the target desktop. Keep both direct modes opt-in pending an RX 6600 test; no runtime default was changed.
+
+## Project organization and branch state
+
+Palmetto is the project identity for this personal game port; XCL is its runtime base. `BASE_PROJECTS.md` contains citations only. `THIRD_PARTY.md` and `THIRD_PARTY_NOTICES.md` remain the authoritative license/provenance records. The old XCL handoff was moved to `docs/HISTORICAL_XCL_HANDOFF_2026-11-20.md`; `HANDOFF.md` now records the current Palmetto objective and the first evidence-driven port step.
+
+The repository uses exactly two Palmetto branches: `main` is the current test-passed snapshot and `develop` is the active work branch based on `main`. Upstream XCL tracking refs are separate remote-tracking refs, not additional Palmetto branches. Neither branch's available-environment tests prove gameplay on the RX 6600.

@@ -1,14 +1,14 @@
 # Palmetto agent instructions
 
-Palmetto is a personal downstream project derived from XCL. Its Rust runtime is still the XCL workspace; the project overview is in `README.md`, measured state is in `PORT_STATUS.md`, base-project citations are in `SOURCES.md`, and complete provenance notices are in `THIRD_PARTY.md` and `THIRD_PARTY_NOTICES.md`.
+Palmetto is a private personal game-port project built on the XCL runtime. Palmetto is the project identity; inherited runtime crates and executables may retain upstream names until a compatible rename is planned. The project overview is in `README.md`, measured state is in `PORT_STATUS.md`, base-project citations are in `BASE_PROJECTS.md`, and complete provenance notices are in `THIRD_PARTY.md` and `THIRD_PARTY_NOTICES.md`.
 
 The inherited `CONTRIBUTING.md` describes XCL's upstream PR process. Apply its relevant code-quality, test, and provenance requirements here; follow its upstream-specific review and reporting steps only when the user asks to contribute back to XCL.
 
 ## Branches
 
 - `main` is the latest snapshot whose build and automated tests passed in the available development environment; this does not validate gameplay on the target desktop.
-- `develop` is the active work branch.
-- Keep only these two long-lived branches in the Palmetto repository. Use short-lived local branches only when required and remove them after integration.
+- `develop` is the active work branch and starts from the latest `main` snapshot.
+- Keep exactly these two Palmetto branches, `main` and `develop`. The `upstream` remote's tracking branches are not Palmetto branches. Use short-lived local branches only when required and remove them after integration.
 
 ## Build and validation
 

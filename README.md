@@ -1,6 +1,6 @@
 # Palmetto
 
-Palmetto is a personal, experimental Windows compatibility project for an Xbox Series title, focused on the owner's desktop hardware. It keeps XCL's Rust runtime as its starting point and adds a small set of memory and shader-compilation changes. The current implementation uses a compatibility runtime; gameplay on the target desktop has not yet been verified.
+Palmetto is a private personal project to port an Xbox Series game to Windows for the owner's use. Palmetto is the project identity; its current runtime is based on XCL and retains that project's code and license history. Palmetto-specific work targets the owner's desktop hardware. The current build provides a compatibility runtime, but gameplay on the target desktop has not yet been verified.
 
 ## Target hardware
 
@@ -31,6 +31,8 @@ cargo build --release --workspace --jobs 4
 
 Record the exact machine and report skipped GPU tests separately from tests that ran. See [PORT_STATUS.md](PORT_STATUS.md) for the last measured results and remaining validation.
 
+See [HANDOFF.md](HANDOFF.md) for the active port milestone. The previous XCL work handoff is retained as a historical note at [docs/HISTORICAL_XCL_HANDOFF_2026-11-20.md](docs/HISTORICAL_XCL_HANDOFF_2026-11-20.md).
+
 After building, an owner can try the experimental profile with a game folder they are entitled to use:
 
 ```powershell
@@ -57,8 +59,12 @@ $env:XCL_DIRECT_DXIL = "1" # compute and mesh compute shaders
 
 Use `XCL_DIRECT_DXIL = "all"` only for a separate opt-in test that also routes vertex and pixel shaders. Unset the variable to return to the default backend. Do not combine this test with `XCL_HEAP_WINDOWS=1`; that shader route falls back to HLSL. Record crashes, device-removal codes, memory use, and shader fallback summaries (`XCL_DIRECT_DXIL_STATS=1`).
 
+## AI-assisted work
+
+AI-assisted: GPT-6 helped inspect the inherited runtime, implement and validate Palmetto changes, and organize this repository. The owner must validate gameplay on the target desktop.
+
 ## Source and license
 
-Palmetto is derived from XCL, whose project code is GPL-2.0-only. Preserve its license and source notices. XCL's BCPack decoder includes a specific author permission for the VIctory-derived component; this does not grant general permission to copy other VIctory code. See [SOURCES.md](SOURCES.md) for the base-project citations and [THIRD_PARTY.md](THIRD_PARTY.md) for the detailed provenance and license notices.
+Palmetto's runtime is derived from XCL, whose project code is GPL-2.0-only. Preserve all licenses, source notices, and third-party notices. XCL's BCPack decoder includes a specific author permission for the VIctory-derived component; this does not grant general permission to copy other VIctory code. See [BASE_PROJECTS.md](BASE_PROJECTS.md) for citations and [THIRD_PARTY.md](THIRD_PARTY.md) plus [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for license and attribution details.
 
 The repository contains no game packages, game binaries, dumps, console SDK files, keys, or user game data. Use only files the owner is entitled to access; this project does not decrypt or unpack game packages.
