@@ -1080,6 +1080,11 @@ impl QueueInner {
         }
         let batch = {
             let mut p = self.pending.lock().unwrap();
+            // The half-full decision can race with another enqueue after it releases
+            // `pending`. Recheck here so an autosubmit cannot drain a newly late request.
+            if !by_title && p.late > 0 {
+                return;
+            }
             if by_title && p.late > 0 {
                 unsafe { refill_late_pages(&mut p.entries) };
             }
@@ -2069,6 +2074,9 @@ mod tests {
             let data: Vec<u8> = (0..0x400u32).map(|i| (i * 7 + 3) as u8).collect();
             let mut table = Box::new([0usize]);
             enqueue(q, request_ex(SOURCE_MEMORY_BIT | DEST_PHYS_PAGES_BIT, table.as_ptr() as u64, 0, data.len() as u32, data.as_ptr() as u64, 0, data.len() as u32, 0, 0).as_ptr());
+            // Exercise the stale half-full decision: even if it reaches submit after a late
+            // request was enqueued, the queue must recheck `late` before draining it.
+            queue(q).submit(false);
             status(q, s, 0);
             // the half-full queue did not run it while the page was missing
             std::thread::sleep(std::time::Duration::from_millis(50));
