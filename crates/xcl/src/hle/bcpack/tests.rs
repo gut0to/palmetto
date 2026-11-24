@@ -99,6 +99,12 @@ fn only_published_modes_decode() {
 }
 
 #[test]
+fn oversized_decoder_buffers_fail_without_panicking() {
+    assert_eq!(decode(1, &[], usize::MAX - 7), Err(Error::Allocation));
+    assert_eq!(super::victory::records(1, &[], usize::MAX), Err(super::victory::Error::Allocation));
+}
+
+#[test]
 fn junk_streams_do_not_panic() {
     let mut x = 0x1234_5678u32;
     let junk: Vec<u8> = (0..4096)

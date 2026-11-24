@@ -884,6 +884,31 @@ unsafe fn resolve_physical_pages(away: Option<&Away>, pages: &[usize], offset: u
     Some(addrs)
 }
 
+/// Whether `pages` names live allocations covering `len` bytes at `offset`.
+/// This check does not copy data or allocate a second page-address vector.
+pub fn physical_pages_valid(pages: &[usize], offset: usize, len: usize) -> bool {
+    if offset >= PHYS_PAGE {
+        return false;
+    }
+    if len == 0 {
+        return true;
+    }
+    let Some(span) = offset.checked_add(len) else { return false };
+    let need = span.div_ceil(PHYS_PAGE);
+    if pages.len() < need {
+        return false;
+    }
+    let Ok(blocks) = PHYS_BLOCKS.lock() else { return false };
+    for &page in &pages[..need] {
+        let Some(index) = page_index(page) else { return false };
+        let Some((&first, &(count, live, _))) = blocks.range(..=index).next_back() else { return false };
+        if live == 0 || index >= first.saturating_add(count) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Copy `dst.len()` bytes starting at `offset` within `pages` (each a 64 KiB physical page
 /// number from `AllocateTitlePhysicalPages`). Returns `false` if `offset >= PHYS_PAGE_SIZE`,
 /// `pages` is too short, or any page is not a live allocation.
@@ -2104,6 +2129,9 @@ mod tests {
             // constructing an address inside the reserved UMA region.
             let mut outside = [page_number(u.size() / PHYS_PAGE)];
             assert!(MapTitlePhysicalPages(std::ptr::null_mut(), 1, 0, 4, outside.as_mut_ptr()).is_null());
+            assert!(physical_pages_valid(&pages, 0, 3 * PHYS_PAGE));
+            assert!(!physical_pages_valid(&pages[..1], 0, 2 * PHYS_PAGE), "the page array is too short");
+            assert!(!physical_pages_valid(&outside, 0, PHYS_PAGE), "the page is outside a live allocation");
             let mut wrapping = [usize::MAX];
             assert!(MapTitlePhysicalPages(std::ptr::null_mut(), 2, 0, 4, wrapping.as_mut_ptr()).is_null());
             // freed: the block is gone (other tests use UMA at the same time, so not `u.used()`)

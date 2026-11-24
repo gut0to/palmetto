@@ -48,9 +48,9 @@ Para a RX 6600, o padrão do console (13.824 MiB) ainda excede os 8 GB da placa.
 
 Este checkout ainda não é uma versão estável ou jogável verificada no desktop. Os testes anteriores ocorreram no notebook com Intel Iris Xe; testes no RX 6600, com um título real e seus dados locais, continuam pendentes.
 
-## Uso de IA
+## AI use
 
-AI-assisted: GPT-6 helped analyze the source tree, adjust the local hardware profile, fix the test assertion, and run build and test commands. Gameplay on the target desktop still needs validation there.
+AI-assisted: GPT-6 helped analyze the source tree, adjust the local hardware profile, diagnose and fix the DirectStorage allocation issue below, and run build and test commands. Gameplay on the target desktop still needs validation there.
 
 ## Validação adicional em `develop`
 
@@ -73,3 +73,18 @@ No notebook Intel Iris Xe, usando `CARGO_TARGET_DIR=target/upstream-merge` para 
 O caminho de heap windows ainda não foi validado na RX 6600. Os resultados acima tampouco demonstram gameplay no desktop-alvo.
 
 Quando o desktop estiver disponível, comparar o perfil padrão com `XCL_HEAP_WINDOWS=1`, mantendo o mesmo build, jogo e rota. Registrar `XCL_ACTIVITY=1` e `XCL_DRED=1` nos dois runs; isso avalia o caminho de shader por descriptor heap e ajuda a separar suas falhas de alocação OOM de textura ou device removal.
+
+## DirectStorage allocation validation
+
+Upstream issue [#1392](https://github.com/xcl-dev/xcl/issues/1392) describes requests that allocated buffers using title-supplied sizes before validating the source range, potentially requesting several GiB on a 16 GB machine. The problem also affected BC6H/BC7 output targeting physical pages. The issue remains open; these paths were still present in `develop` when audited.
+
+On `develop`, memory sources are now validated before reservation, file sources are bounded by file length and offset, and physical source/destination page arrays are checked before processing allocations. Source buffers, zlib output, page snapshots, BCPack staging, and the optional refused-request fill use fallible reservations; BCPack allocation failures return `E_OUTOFMEMORY` instead of aborting on an infallible allocation.
+
+Validation ran on the Windows notebook with Intel Iris Xe, not the RX 6600:
+
+- `cargo build --release --workspace --jobs 4`: completed.
+- `cargo test -p xcl --lib -- --test-threads=1`: 738 passed, 0 failed, 21 ignored.
+- `scripts/test.ps1`: the full suite completed; 210 GPU tests without wave64, 1 without heap windows, and 1 without a GPU with 32- or 64-lane waves were skipped. The nine `XCL_SAMPLE_*` variables were not set.
+- Regression cases exercise an invalid 4 GiB memory source, a 4 GiB range against a 1-byte file, a BC7 physical destination larger than its page array, and an impossible reservation. No game data was used.
+
+These results validate DirectStorage bounds and error handling; they do not validate total game memory pressure, gameplay, or stability on the target desktop.

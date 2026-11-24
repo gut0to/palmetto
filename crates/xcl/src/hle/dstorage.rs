@@ -44,7 +44,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAM
 use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT};
 use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, ResetEvent, SetEvent};
 
-use crate::util::{HRESULT, S_OK};
+use crate::util::{HRESULT, E_OUTOFMEMORY, S_OK};
 
 const DLL: &str = "xcrdapi.dll";
 
@@ -244,7 +244,8 @@ pub struct BcpackUnpackStats {
     pub requests: u64,
     /// bytes of blocks rebuilt for them (counted before the write to the destination)
     pub destination_bytes: u64,
-    /// requests whose stream the decoder did not take (they fail with E_DECOMPRESSION)
+    /// requests that did not produce blocks; malformed streams fail with E_DECOMPRESSION and
+    /// staging allocation failures with E_OUTOFMEMORY
     pub failed: u64,
 }
 
@@ -262,6 +263,16 @@ fn bcpack_unpack(r: &Request, packed: &[u8], n: usize) -> Result<Vec<u8>, HRESUL
         }
         Err(e) => {
             let k = UNPACKED.failed[i].fetch_add(1, Ordering::Relaxed) + 1;
+            if e == super::bcpack::Error::Allocation {
+                warn_once(
+                    "BCPack allocation",
+                    format_args!("could not reserve decoder buffers for {n} destination bytes; the request fails with E_OUTOFMEMORY"),
+                );
+                if k <= 16 || k.is_power_of_two() {
+                    crate::xlog_info!("DirectStorage: BCPack allocation failures so far: {k}");
+                }
+                return Err(E_OUTOFMEMORY);
+            }
             // one warning per mode and kind of failure, then a running count
             warn_once(
                 &format!("BCPack {} stream ({})", bcpack_name(bc), e.kind()),
@@ -326,6 +337,13 @@ fn bcpack_fill_block(mode: u8) -> Option<Vec<u8>> {
     })
 }
 
+fn bcpack_fill_bytes(block: &[u8], len: usize) -> Result<Vec<u8>, HRESULT> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| E_OUTOFMEMORY)?;
+    bytes.extend(block.iter().copied().cycle().take(len));
+    Ok(bytes)
+}
+
 /// Where a refused BCPack request's fill goes: its virtual destination, or the physical pages
 /// it named (snapshot at enqueue, as for a request that runs).
 enum FillTarget {
@@ -334,26 +352,36 @@ enum FillTarget {
 }
 
 /// Fill the title's destination of `r` (exactly `destination_size` bytes) with solid blocks.
-unsafe fn bcpack_fill(r: &Request, target: &FillTarget) -> bool {
-    let Some(block) = bcpack_fill_block(r.bcpack()) else { return false };
+unsafe fn bcpack_fill(r: &Request, target: &FillTarget) -> Result<(), HRESULT> {
+    let Some(block) = bcpack_fill_block(r.bcpack()) else { return Err(E_DECOMPRESSION) };
     let n = r.destination_size as usize;
-    let bytes: Vec<u8> = block.iter().copied().cycle().take(n).collect();
-    let ok = match target {
-        FillTarget::Pages(pages) => crate::hle::kernelx::write_physical_pages(pages, r.destination_page_offset as usize, &bytes),
+    match target {
+        FillTarget::Pages(pages) => {
+            if !crate::hle::kernelx::physical_pages_valid(pages, r.destination_page_offset as usize, n) {
+                return Err(E_ACCESS_VIOLATION);
+            }
+        }
         FillTarget::Virtual => {
             if !writable(r.destination as usize, n) {
-                return false;
+                return Err(E_ACCESS_VIOLATION);
             }
+        }
+    }
+    let bytes = bcpack_fill_bytes(&block, n)?;
+    let written = match target {
+        FillTarget::Pages(pages) => crate::hle::kernelx::write_physical_pages(pages, r.destination_page_offset as usize, &bytes),
+        FillTarget::Virtual => {
             if n > 0 {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), r.destination as *mut u8, n);
             }
             true
         }
     };
-    if ok {
-        BCPACK.filled_bytes[r.bcpack() as usize & 0xF].fetch_add(n as u64, Ordering::Relaxed);
+    if !written {
+        return Err(E_ACCESS_VIOLATION);
     }
-    ok
+    BCPACK.filled_bytes[r.bcpack() as usize & 0xF].fetch_add(n as u64, Ordering::Relaxed);
+    Ok(())
 }
 
 /// A vtable: the listed methods, then logged E_NOTIMPL stubs up to `total` entries.
@@ -786,7 +814,9 @@ unsafe fn snapshot_page_array(ptr: u64, offset: u16, byte_len: u32) -> Result<Ve
     let Some(bytes) = count.checked_mul(std::mem::size_of::<usize>()) else {
         return Err(E_ACCESS_VIOLATION);
     };
-    let mut pages = vec![0usize; count];
+    let mut pages = Vec::new();
+    pages.try_reserve_exact(count).map_err(|_| E_OUTOFMEMORY)?;
+    pages.resize(count, 0);
     if !read_own(ptr as usize, pages.as_mut_ptr() as *mut u8, bytes) {
         return Err(E_ACCESS_VIOLATION);
     }
@@ -835,6 +865,22 @@ fn read_exact_at(f: &std::fs::File, offset: u64, buf: &mut [u8]) -> Result<(), H
     Ok(())
 }
 
+fn zeroed_buffer(len: usize) -> Result<Vec<u8>, HRESULT> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(len).map_err(|_| E_OUTOFMEMORY)?;
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
+
+fn check_file_range(file_len: u64, offset: u64, size: u32) -> Result<(), HRESULT> {
+    let end = offset.checked_add(size as u64).ok_or(E_END_OF_FILE)?;
+    if end > file_len {
+        Err(E_END_OF_FILE)
+    } else {
+        Ok(())
+    }
+}
+
 static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FAILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -870,25 +916,56 @@ unsafe fn execute(r: &Request, file: Option<&FileInner>, dest_pages: Option<&[us
     if !r.dest_physical_pages() && !writable(r.destination as usize, n) {
         return Err(E_ACCESS_VIOLATION);
     }
+    let late_dest_pages;
+    let dest_pages = if r.dest_physical_pages() {
+        let pages = dest_pages.ok_or(E_ACCESS_VIOLATION)?;
+        let pages = if pages.contains(&0) && crate::gpu::shader::readable(r.destination as usize, std::mem::size_of_val(pages)) {
+            let mut resolved = Vec::new();
+            resolved.try_reserve_exact(pages.len()).map_err(|_| E_OUTOFMEMORY)?;
+            for (k, &page) in pages.iter().enumerate() {
+                resolved.push(if page != 0 { page } else { (r.destination as *const usize).add(k).read_unaligned() });
+            }
+            late_dest_pages = resolved;
+            late_dest_pages.as_slice()
+        } else {
+            pages
+        };
+        if !crate::hle::kernelx::physical_pages_valid(pages, r.destination_page_offset as usize, n) {
+            return Err(E_ACCESS_VIOLATION);
+        }
+        Some(pages)
+    } else {
+        None
+    };
+
     let src: Vec<u8> = if r.memory_source() {
-        let mut b = vec![0u8; r.source_size as usize];
         if r.source_physical_pages() {
             let pages = src_pages.ok_or(E_ACCESS_VIOLATION)?;
+            if !crate::hle::kernelx::physical_pages_valid(pages, r.source_page_offset as usize, r.source_size as usize) {
+                return Err(E_ACCESS_VIOLATION);
+            }
+            let mut b = zeroed_buffer(r.source_size as usize)?;
             if !crate::hle::kernelx::read_physical_pages(pages, r.source_page_offset as usize, &mut b) {
                 return Err(E_ACCESS_VIOLATION);
             }
+            b
         } else {
             if !crate::gpu::shader::readable(r.source as usize, r.source_size as usize) {
                 return Err(E_ACCESS_VIOLATION);
             }
+            let mut b = zeroed_buffer(r.source_size as usize)?;
             if !b.is_empty() {
                 std::ptr::copy_nonoverlapping(r.source as *const u8, b.as_mut_ptr(), b.len());
             }
+            b
         }
-        b
     } else {
         let f = file.and_then(|f| f.handle()).ok_or(E_FILE_HANDLE)?;
-        let mut b = vec![0u8; r.source_size as usize];
+        let metadata = f.metadata().map_err(|e| {
+            e.raw_os_error().map_or(E_ABORT, |c| (0x8007_0000u32 | (c as u32 & 0xFFFF)) as i32)
+        })?;
+        check_file_range(metadata.len(), r.offset, r.source_size)?;
+        let mut b = zeroed_buffer(r.source_size as usize)?;
         read_exact_at(&f, r.offset, &mut b)?;
         b
     };
@@ -901,7 +978,10 @@ unsafe fn execute(r: &Request, file: Option<&FileInner>, dest_pages: Option<&[us
     // the stages in the console's order: zlib, then BCPack
     let stage1: Vec<u8> = if r.zlib() {
         let stage1_len = if r.intermediate_size != 0 { r.intermediate_size as usize } else { n };
-        let mut d = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&src, stage1_len).map_err(|_| E_ZLIB_DATA)?;
+        let mut d = zeroed_buffer(stage1_len)?;
+        let decompressed =
+            miniz_oxide::inflate::decompress_slice_iter_to_slice(&mut d, std::iter::once(src.as_slice()), true, false).map_err(|_| E_ZLIB_DATA)?;
+        d.truncate(decompressed);
         // zlib yields `intermediate_size` bytes; when the title names none, the destination's
         // size, or before BCPack a stream of any size up to it. That last case is XCL's
         // leniency, as is a BCPack stream no smaller than its blocks: the GDK documents
@@ -919,20 +999,7 @@ unsafe fn execute(r: &Request, file: Option<&FileInner>, dest_pages: Option<&[us
     };
     let payload = if bc != 0 { bcpack_unpack(r, &stage1, n)? } else { stage1 };
 
-    if r.dest_physical_pages() {
-        let pages = dest_pages.ok_or(E_ACCESS_VIOLATION)?;
-        // A page number of 0 in the snapshot taken at enqueue (no page has it): the entry is
-        // read again now. A retail title keeps its page arrays in its own tables and fills an
-        // entry after EnqueueRequest – its streaming requests were refused by the thousand
-        // with page 0. An array that had its pages at enqueue stays as it was snapshotted
-        // (titles also pass arrays on the stack).
-        let late: Vec<usize>;
-        let pages = if pages.contains(&0) && crate::gpu::shader::readable(r.destination as usize, std::mem::size_of_val(pages)) {
-            late = (0..pages.len()).map(|k| if pages[k] != 0 { pages[k] } else { (r.destination as *const usize).add(k).read_unaligned() }).collect();
-            &late[..]
-        } else {
-            pages
-        };
+    if let Some(pages) = dest_pages {
         if !crate::hle::kernelx::write_physical_pages(pages, r.destination_page_offset as usize, &payload[..n]) {
             return Err(E_ACCESS_VIOLATION);
         }
@@ -1158,7 +1225,9 @@ impl QueueInner {
                         }
                         if let Some(t) = &fill {
                             // the destination gets solid blocks; the request still fails
-                            unsafe { bcpack_fill(&req, t) };
+                            if let Err(fill_error) = unsafe { bcpack_fill(&req, t) } {
+                                warn_once("BCPack fill", format_args!("optional fill skipped ({fill_error:#x})"));
+                            }
                         }
                         self.fail(hr, req, file.as_deref());
                         if since_status >= 0 {
@@ -1589,6 +1658,74 @@ mod tests {
         assert_eq!(Request::parse(&request(7 << BCPACK_SHIFT, 0x1000, 24, 0x2000, 0, 20)).check(false), Err(E_DESTINATION_SIZE), "BCPack BC7 part block");
         assert_eq!(Request::parse(&request(4 << BCPACK_SHIFT, 0x1000, 12, 0x2000, 0, 20)).check(false), Err(E_DESTINATION_SIZE), "BCPack BC4 part block");
         assert_eq!(Request::parse(&request(0, 0, 64, 0x2000, 0, 64)).check(false), Err(E_ACCESS_VIOLATION));
+    }
+
+    #[test]
+    fn oversized_unreadable_memory_source_is_rejected_before_allocation() {
+        let mut dst = [0xCDu8; 8];
+        let r = Request::parse(&request(SOURCE_MEMORY_BIT | 1 << BCPACK_SHIFT, dst.as_mut_ptr() as u64, 8, 1, 0, u32::MAX));
+        assert_eq!(r.check(true), Ok(()));
+        assert_eq!(unsafe { execute(&r, None, None, None) }, Err(E_ACCESS_VIOLATION));
+        assert_eq!(dst, [0xCD; 8], "failed source validation must not modify the destination");
+    }
+
+    #[test]
+    fn oversized_file_range_is_rejected_before_allocation() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "xcl-dstorage-short-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, [0x5Au8]).unwrap();
+        let file = FileInner { id: 0, path: Vec::new(), file: Mutex::new(Some(Arc::new(std::fs::File::open(&path).unwrap()))) };
+        let mut dst = [0xCDu8; 8];
+        let r = Request::parse(&request(1 << BCPACK_SHIFT, dst.as_mut_ptr() as u64, 8, 0, 0, u32::MAX));
+        assert_eq!(r.check(false), Ok(()));
+        let result = unsafe { execute(&r, Some(&file), None, None) };
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        assert_eq!(result, Err(E_END_OF_FILE));
+        assert_eq!(dst, [0xCD; 8], "failed file validation must not modify the destination");
+    }
+
+    #[test]
+    fn oversized_physical_destination_is_rejected_before_bcpack_staging() {
+        let mut pages = [usize::MAX];
+        let src = [0x5Au8; 16];
+        let r = Request::parse(&request(
+            SOURCE_MEMORY_BIT | DEST_PHYS_PAGES_BIT | 7 << BCPACK_SHIFT,
+            pages.as_mut_ptr() as u64,
+            0xFFFF_FFF0,
+            src.as_ptr() as u64,
+            0,
+            src.len() as u32,
+        ));
+        assert_eq!(r.check(true), Ok(()));
+        assert_eq!(unsafe { execute(&r, None, Some(&pages), None) }, Err(E_ACCESS_VIOLATION));
+    }
+
+    #[test]
+    fn fallible_buffer_reservation_returns_out_of_memory() {
+        assert_eq!(zeroed_buffer(usize::MAX), Err(E_OUTOFMEMORY));
+        assert_eq!(bcpack_fill_bytes(&[0x5A; 16], usize::MAX), Err(E_OUTOFMEMORY));
+        assert_eq!(check_file_range(1, 0, u32::MAX), Err(E_END_OF_FILE));
+        assert_eq!(check_file_range(u64::MAX, u64::MAX, 1), Err(E_END_OF_FILE));
+    }
+
+    #[test]
+    fn oversized_refused_bcpack_fill_checks_physical_pages_first() {
+        let pages = vec![usize::MAX];
+        let r = Request::parse(&request(
+            SOURCE_MEMORY_BIT | DEST_PHYS_PAGES_BIT | 1 << SWIZZLE_SHIFT | 7 << BCPACK_SHIFT,
+            pages.as_ptr() as u64,
+            0xFFFF_FFF0,
+            1,
+            0,
+            16,
+        ));
+        assert_eq!(r.check(true), Err(E_DECOMPRESSION));
+        assert_eq!(unsafe { bcpack_fill(&r, &FillTarget::Pages(pages)) }, Err(E_ACCESS_VIOLATION));
     }
 
     #[test]
