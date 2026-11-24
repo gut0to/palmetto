@@ -29,6 +29,24 @@ try {
     }
     $got = Get-SmokeTitle @{ Game = 'D:\Games\SomeTitle'; Title = '  my label: one  ' }
     if ($got -ne 'my label: one') { throw "-Title printed '$got'" }
+
+    $savedNetwork = $env:XCL_NETWORK
+    $savedRunSeconds = $env:XCL_RUN_SECONDS
+    $savedActivity = $env:XCL_ACTIVITY
+    try {
+        $env:XCL_NETWORK = 'caller-network'
+        $env:XCL_RUN_SECONDS = 'caller-seconds'
+        $env:XCL_ACTIVITY = 'caller-activity'
+        $null = Get-SmokeTitle @{ Game = 'D:\Games\SomeTitle' }
+        if ($env:XCL_NETWORK -ne 'caller-network' -or $env:XCL_RUN_SECONDS -ne 'caller-seconds' -or $env:XCL_ACTIVITY -ne 'caller-activity') {
+            throw 'smoke.ps1 changed the caller process environment'
+        }
+    } finally {
+        if ($null -eq $savedNetwork) { Remove-Item Env:XCL_NETWORK -ErrorAction SilentlyContinue } else { $env:XCL_NETWORK = $savedNetwork }
+        if ($null -eq $savedRunSeconds) { Remove-Item Env:XCL_RUN_SECONDS -ErrorAction SilentlyContinue } else { $env:XCL_RUN_SECONDS = $savedRunSeconds }
+        if ($null -eq $savedActivity) { Remove-Item Env:XCL_ACTIVITY -ErrorAction SilentlyContinue } else { $env:XCL_ACTIVITY = $savedActivity }
+    }
+
     foreach ($bad in @('', '   ', "a`nb", 'a`b', ('a' + [char]0x2028 + 'commit: 0123456'), ('a' + [char]0x85 + 'b'))) {
         $threw = $false
         try { $null = & $smoke -Game 'D:\Games\SomeTitle' -Seconds 1 -Xcl $xcl -Title $bad } catch { $threw = $true }
