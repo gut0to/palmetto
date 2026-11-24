@@ -15,6 +15,7 @@ Keep the XCL GPL-2.0-only license, all source notices, the detailed third-party 
 ## Verified state
 
 - The runtime provides PE loading, import inspection, Xbox HLE, VFS, DirectStorage and D3D12 paths, and RDNA2 shader recompilation.
+- Explicit run targets must be `.exe` files; import-table parse failures and unavailable GPU wave queries are reported instead of appearing as normal Windows binaries or verified support.
 - The direct DXIL shader backend is experimental and disabled by default. Do not use it for the initial baseline.
 - The latest recorded build and test results are in `PORT_STATUS.md`; they were collected on Intel Iris Xe, not the target Xeon E5-2680 v4 / RX 6600 desktop.
 - The repository must not contain game packages, executable dumps, keys, console SDK files, or user game data. Use only an installation the owner is entitled to access.
@@ -35,4 +36,4 @@ Then run the installed game from its directory or executable:
 
 Keep `XCL_DIRECT_DXIL` and `XCL_HEAP_WINDOWS` unset for this baseline. Preserve `report.json`, `logs\xcl.log`, the exit code, and any D3D12 device-removal/DRED details outside the repository. The first reproducible unsupported import, API call, shader failure, or crash becomes the next code task; add a focused test before changing its implementation. Do not guess at title-specific HLE without evidence from that run.
 
-No game files or target-desktop logs are available in this checkout, so gameplay is not yet validated.
+The user confirmed the game is not installed on the RX 6600 desktop yet. No game files or target-desktop logs are available in this checkout, so gameplay is not yet validated.

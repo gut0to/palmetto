@@ -243,6 +243,9 @@ fn resolve_location(target: &Path) -> Result<(PathBuf, Option<PathBuf>, String),
         if is_xcl_copy(&target) {
             return Err(format!("{} is XCL itself, not a game – give the game exe or folder", target.display()));
         }
+        if !is_exe(&target) {
+            return Err(format!("{} is not a .exe file – give the game exe or folder", target.display()));
+        }
         (config_root(&target).unwrap_or(target.parent().ok_or("no parent folder")?.to_path_buf()), Some(target))
     };
     let (_, identity) = read_game_config(&root);
@@ -344,11 +347,12 @@ pub fn run(target: &Path, args: &[String]) -> i32 {
         println!("  MicrosoftGame.Config: {}", from_manifest.join(", "));
     }
     match crate::inspect::console_imports(&exe) {
-        Some(c) if c.is_empty() => println!(
+        Ok(Some(c)) if c.is_empty() => println!(
             "  WARNING: this file imports no console library (kernelx / xgameruntime / d3d12_xs) –\n           it is most likely a regular Windows program, not an Xbox Series game."
         ),
-        Some(c) => println!("  console: imports {}", c.join(", ")),
-        None => println!("  WARNING: this is not a valid x64 PE file (encrypted? from an XVC package?)"),
+        Ok(Some(c)) => println!("  console: imports {}", c.join(", ")),
+        Ok(None) => println!("  WARNING: this is not a valid x64 PE file (encrypted? from an XVC package?)"),
+        Err(e) => println!("  WARNING: could not inspect the PE import tables: {e}"),
     }
     let environment = crate::preflight::run(&boot.config.d3d12_adapter);
     crate::preflight::print(&environment);
@@ -637,6 +641,22 @@ mod tests {
     }
 
     #[test]
+    fn explicit_target_must_be_an_exe_file() {
+        let d = TempDir::new("explicit_extension");
+        for name in ["readme.txt", "helper.dll"] {
+            let path = d.0.join(name);
+            std::fs::write(&path, b"not an executable").unwrap();
+            let error = resolve_target(&path).unwrap_err();
+            assert!(error.contains("not a .exe file"), "{error}");
+        }
+
+        let exe = d.0.join("game.EXE");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let (_, resolved, _) = resolve_target(&exe).unwrap();
+        assert_eq!(resolved.file_name().unwrap(), "game.EXE");
+    }
+
+    #[test]
     fn finds_exe_in_subfolder_and_via_config() {
         let d = TempDir::new("sub");
         std::fs::create_dir_all(d.0.join("Bin")).unwrap();
@@ -656,12 +676,12 @@ mod tests {
     fn console_detection() {
         // a plain Windows binary imports no console DLLs
         let me = std::env::current_exe().unwrap();
-        assert_eq!(crate::inspect::console_imports(&me), Some(vec![]));
+        assert_eq!(crate::inspect::console_imports(&me), Ok(Some(vec![])));
         let sys = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32\\notepad.exe");
-        assert_eq!(crate::inspect::console_imports(&sys), Some(vec![]));
+        assert_eq!(crate::inspect::console_imports(&sys), Ok(Some(vec![])));
         let d = TempDir::new("pe");
         std::fs::write(d.0.join("junk.exe"), b"not a PE").unwrap();
-        assert_eq!(crate::inspect::console_imports(&d.0.join("junk.exe")), None);
+        assert_eq!(crate::inspect::console_imports(&d.0.join("junk.exe")), Ok(None));
     }
 
     #[test]

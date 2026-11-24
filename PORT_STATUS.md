@@ -140,3 +140,18 @@ These checks verify compilation, translator validation, and the test cases avail
 Palmetto is the project identity for this personal game port; XCL is its runtime base. `BASE_PROJECTS.md` contains citations only. `THIRD_PARTY.md` and `THIRD_PARTY_NOTICES.md` remain the authoritative license/provenance records. The old XCL handoff was moved to `docs/HISTORICAL_XCL_HANDOFF_2026-11-20.md`; `HANDOFF.md` now records the current Palmetto objective and the first evidence-driven port step.
 
 The repository uses exactly two Palmetto branches: `main` is the current test-passed snapshot and `develop` is the active work branch based on `main`. Upstream XCL tracking refs are separate remote-tracking refs, not additional Palmetto branches. Neither branch's available-environment tests prove gameplay on the RX 6600.
+
+## Port preflight and input diagnostics
+
+`develop` now validates an explicit launcher target before preparing a run, reports malformed PE regular/delay-import tables as inspection errors instead of showing an empty imports list, and warns when D3D12 wave-lane support could not be queried. The HLSL/DXC runtime path and its defaults are unchanged.
+
+The regression tests first failed on the old behavior: the `.txt` launcher target was accepted, and `inspect` returned success with `"imports": []` for malformed import directories. After the fixes, the focused tests pass for rejected `.txt`/`.dll`, accepted `.EXE`, malformed regular and delay-import tables, and unavailable wave-query reporting.
+
+Validation on the development notebook with Intel Iris Xe, not the target RX 6600:
+
+- `cargo build --release --workspace --jobs 4`: completed successfully in 5m15s; one linker warning was emitted for `testgame-mw`.
+- `scripts/test.ps1`: exit code 0.
+- `cargo test --workspace -- --test-threads=4`: exit code 0; 874 passed, 0 failed, 42 ignored across 20 test binaries.
+- GPU skips: 214 without wave64, 15 without wave32, 2 without mesh shaders, 1 without either wave size, 1 without a GPU with 32- or 64-lane waves, 1 without heap windows, and 1 without wave32/wave64. The `XCL_SAMPLE_*` variables were unset.
+
+These are launcher and diagnostic checks on Iris Xe. They do not test the game or prove GPU compatibility or gameplay on the RX 6600.

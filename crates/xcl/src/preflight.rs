@@ -36,8 +36,8 @@ pub struct Gpu {
     /// the message for a missing SM 6.6 (it depends on the Agility SDK state)
     pub no_sm66: String,
     pub mesh: bool,
-    pub wave_min: u32,
-    pub wave_max: u32,
+    /// Supported wave width range, or `None` if D3D12_OPTIONS1 could not be queried.
+    pub wave_lanes: Option<(u32, u32)>,
 }
 
 /// Everything the checks look at; `checks` turns it into the list.
@@ -70,12 +70,17 @@ pub fn checks(f: &Found) -> Vec<Check> {
             if !g.mesh {
                 v.push(check(Level::Warning, "no mesh shaders: the game's geometry and NGG programs are not drawn", Some("a GPU with D3D12 mesh shaders is needed (NVIDIA RTX 20 / GTX 16 or newer, AMD RX 6000 or newer, Intel Arc)")));
             }
-            let wave64 = g.wave_min <= 64 && g.wave_max >= 64;
-            let wave32 = g.wave_min <= 32 && g.wave_max >= 32;
-            if !wave64 && wave32 {
-                v.push(check(Level::Note, format!("waves of {}–{} lanes: the console's 64-lane programs run as two 32-lane halves (slower; vertex / pixel shaders that read lanes 32–63 can differ)", g.wave_min, g.wave_max), None));
-            } else if !wave64 && !wave32 && g.wave_max > 0 {
-                v.push(check(Level::Error, format!("waves of {}–{} lanes: neither 64 nor 32, the console's programs cannot run", g.wave_min, g.wave_max), None));
+            match g.wave_lanes {
+                Some((wave_min, wave_max)) => {
+                    let wave64 = wave_min <= 64 && wave_max >= 64;
+                    let wave32 = wave_min <= 32 && wave_max >= 32;
+                    if !wave64 && wave32 {
+                        v.push(check(Level::Note, format!("waves of {wave_min}–{wave_max} lanes: the console's 64-lane programs run as two 32-lane halves (slower; vertex / pixel shaders that read lanes 32–63 can differ)"), None));
+                    } else if !wave64 && !wave32 && wave_max > 0 {
+                        v.push(check(Level::Error, format!("waves of {wave_min}–{wave_max} lanes: neither 64 nor 32, the console's programs cannot run"), None));
+                    }
+                }
+                None => v.push(check(Level::Warning, "could not query D3D12 wave-lane support", Some("update the GPU driver; wave-lane support could not be verified"))),
             }
         }
     }
@@ -139,12 +144,15 @@ fn probe_gpu(setting: &str) -> Result<Gpu, String> {
             }
         }
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
-        let _ = dev.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &mut o1 as *mut _ as _, std::mem::size_of_val(&o1) as u32);
+        let wave_lanes = dev
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &mut o1 as *mut _ as _, std::mem::size_of_val(&o1) as u32)
+            .ok()
+            .map(|_| (o1.WaveLaneCountMin, o1.WaveLaneCountMax));
         let mut o7 = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
         let mesh = dev.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &mut o7 as *mut _ as _, std::mem::size_of_val(&o7) as u32).is_ok()
             && o7.MeshShaderTier.0 >= D3D12_MESH_SHADER_TIER_1.0;
         let no_sm66 = crate::gpu::agility::format_no_sm66_message(&name, crate::gpu::agility::state());
-        Ok(Gpu { name, warp, shader_model, no_sm66, mesh, wave_min: o1.WaveLaneCountMin, wave_max: o1.WaveLaneCountMax })
+        Ok(Gpu { name, warp, shader_model, no_sm66, mesh, wave_lanes })
     }
 }
 
@@ -186,7 +194,7 @@ mod tests {
     use super::*;
 
     fn gpu() -> Gpu {
-        Gpu { name: "Radeon RX 9070 (16304 MiB VRAM)".into(), warp: false, shader_model: (6, 6), no_sm66: "x: no SM 6.6".into(), mesh: true, wave_min: 32, wave_max: 64 }
+        Gpu { name: "Radeon RX 9070 (16304 MiB VRAM)".into(), warp: false, shader_model: (6, 6), no_sm66: "x: no SM 6.6".into(), mesh: true, wave_lanes: Some((32, 64)) }
     }
 
     fn found(gpu: Gpu) -> Found {
@@ -224,12 +232,21 @@ mod tests {
     #[test]
     fn wave_width() {
         // NVIDIA: 32 only – the split form, a note
-        let c = checks(&found(Gpu { wave_min: 32, wave_max: 32, ..gpu() }));
+        let c = checks(&found(Gpu { wave_lanes: Some((32, 32)), ..gpu() }));
         assert_eq!(c[1].level, Level::Note);
         assert!(c[1].what.contains("two 32-lane halves"), "{:?}", c[1]);
         // 64 in range: nothing; 8–16 (neither size): an error
-        assert_eq!(levels(&found(Gpu { wave_min: 64, wave_max: 64, ..gpu() })), [Level::Ok, Level::Ok]);
-        assert_eq!(levels(&found(Gpu { wave_min: 8, wave_max: 16, ..gpu() }))[1], Level::Error);
+        assert_eq!(levels(&found(Gpu { wave_lanes: Some((64, 64)), ..gpu() })), [Level::Ok, Level::Ok]);
+        assert_eq!(levels(&found(Gpu { wave_lanes: Some((8, 16)), ..gpu() }))[1], Level::Error);
+    }
+
+    #[test]
+    fn unavailable_wave_query_is_reported() {
+        let c = checks(&found(Gpu { wave_lanes: None, ..gpu() }));
+        let wave = c.iter().find(|check| check.what.contains("D3D12 wave-lane support")).unwrap();
+        assert!(wave.what.contains("could not query"), "{wave:?}");
+        assert_eq!(wave.level, Level::Warning);
+        assert!(wave.fix.is_some(), "{wave:?}");
     }
 
     #[test]
