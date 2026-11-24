@@ -59,3 +59,15 @@ No commit `d51da68`, `cargo build --release --workspace --jobs 4` concluiu com s
 O teste BCPack de saída completa compara o decoder BC1 com vetores sintéticos gerados independentemente do decoder, incluindo streams com carry e históricos de 700 e 8.192 blocos. Os testes de formatos BC3–BC7 ainda verificam principalmente a etapa de lanes e vetores unitários; não há aqui evidência de paridade de todos esses formatos com chunks retail.
 
 O commit `b1866c0` avalia a correção DirectStorage upstream para arrays de páginas preenchidos depois do enqueue. `d51da68` acrescenta uma rechecagem sob lock para evitar que o autosubmit drene uma fila com request atrasado. Esse caminho trata a falha DirectStorage `0x89240009`; não demonstra correção do OOM de pools de textura nem do reset do dispositivo relatados na issue #1337.
+
+## Sincronização com o XCL upstream
+
+`develop` foi sincronizada com o XCL em `xcl-dev/xcl`, até `9e3831e1f570d3646e53ab753b19ec07eb8f1485` (45 commits após a base). A sincronização traz mudanças de D3D12 e DirectStorage, cache de shaders e janelas de memória do recompiler acessadas pelo descriptor heap, com fallback para o caminho anterior quando o driver recusa um pipeline. `main` continua no snapshot estável anterior; a validação destas mudanças é só em `develop`.
+
+No notebook Intel Iris Xe, usando `CARGO_TARGET_DIR=target/upstream-merge` para validar a sincronização sem reutilizar artefatos do antigo caminho do checkout:
+
+- `cargo build --release --workspace --jobs 4`: exit code 0 nesse diretório de build; depois de `cargo clean`, o mesmo comando também concluiu com exit code 0 no diretório padrão `target`.
+- `scripts/test.ps1`: exit code 0; os testes da biblioteca foram executados separadamente com `cargo test -p xcl --lib --quiet -- --test-threads=1`: 732 aprovados, 0 falhas, 21 ignorados.
+- Testes GPU pulados pelo script: 210 sem wave64, 1 sem heap windows e 1 sem GPU com wave32/64. As amostras `XCL_SAMPLE_*` não foram configuradas.
+
+O caminho de heap windows ainda não foi validado na RX 6600. Os resultados acima tampouco demonstram gameplay no desktop-alvo.
