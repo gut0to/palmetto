@@ -51,3 +51,11 @@ Este checkout ainda não é uma versão estável ou jogável verificada no deskt
 ## Uso de IA
 
 AI-assisted: GPT-6 helped analyze the source tree, adjust the local hardware profile, fix the test assertion, and run build and test commands. Gameplay on the target desktop still needs validation there.
+
+## Validação adicional em `develop`
+
+No commit `d51da68`, `cargo build --release --workspace --jobs 4` concluiu com sucesso. Depois, o commit `148c8b6` acrescentou apenas testes e vetores sintéticos; `cargo test -p xcl --lib -- --test-threads=1` concluiu no notebook com 712 testes aprovados, 0 falhas e 21 ignorados. Os testes de DirectStorage e BCPack foram executados no caminho disponível da Intel Iris Xe; isso não valida o RX 6600 nem gameplay.
+
+O teste BCPack de saída completa compara o decoder BC1 com vetores sintéticos gerados independentemente do decoder, incluindo streams com carry e históricos de 700 e 8.192 blocos. Os testes de formatos BC3–BC7 ainda verificam principalmente a etapa de lanes e vetores unitários; não há aqui evidência de paridade de todos esses formatos com chunks retail.
+
+O commit `b1866c0` avalia a correção DirectStorage upstream para arrays de páginas preenchidos depois do enqueue. `d51da68` acrescenta uma rechecagem sob lock para evitar que o autosubmit drene uma fila com request atrasado. Esse caminho trata a falha DirectStorage `0x89240009`; não demonstra correção do OOM de pools de textura nem do reset do dispositivo relatados na issue #1337.
