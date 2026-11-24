@@ -22,16 +22,15 @@ Keep the XCL GPL-2.0-only license, all source notices, the detailed third-party 
 
 ## Next port milestone
 
-Run a baseline on the target desktop with the standard HLSL/DXC route and the locally installed game. First inspect the game's executable:
+Run a baseline on the target desktop with the standard HLSL/DXC route and the locally installed game. For this first diagnostic run, set `XCL_NETWORK=0`: a previous bring-up showed the title's crash reporter reaching system WinHTTP and attempting to upload a process minidump, so XCL also hooks Windows WinHTTP, WinINet, and Winsock when this setting is enabled. Loopback and local-name traffic still work. Check `logs\xcl.log` for a warning if any system hooks could not be installed; do not assume every path was blocked if that warning appears. The implementation is in `crates/xcl/src/hle/netoff.rs`.
+
+In PowerShell, set the variable for the inspect and run commands, then remove it:
 
 ```powershell
+$env:XCL_NETWORK = "0"
 & .\target\release\xcl.exe inspect "D:\path\to\game.exe" --json
-```
-
-Then run the installed game from its directory or executable:
-
-```powershell
 & .\target\release\xcl.exe run "D:\path\to\game.exe"
+Remove-Item Env:XCL_NETWORK
 ```
 
 Keep `XCL_DIRECT_DXIL` and `XCL_HEAP_WINDOWS` unset for this baseline. Preserve `report.json`, `logs\xcl.log`, the exit code, and any D3D12 device-removal/DRED details outside the repository. The first reproducible unsupported import, API call, shader failure, or crash becomes the next code task; add a focused test before changing its implementation. Do not guess at title-specific HLE without evidence from that run.
