@@ -14,6 +14,7 @@ Palmetto is a personal, experimental Windows compatibility project for an Xbox S
 - The target RX 6600 desktop has not been tested. GPU tests requiring capabilities absent from the notebook were skipped; no game data was configured or included.
 - Palmetto warns when the title's requested memory budget exceeds the adapter's dedicated VRAM and limits urgent title-blocking shader compilations to two by default.
 - `scripts/run-desktop-16gb.ps1` starts XCL with four DXC workers and the urgent compile limit. It preserves environment overrides already set by the user.
+- The descriptor-heap memory-window shader path is experimental and disabled by default. To compare it on the target desktop, set `$env:XCL_HEAP_WINDOWS = "1"` before invoking the launch script, then repeat with the variable unset and the same build and route. This path has not been validated on the RX 6600; some driver configurations fail to compile or create its window views.
 - `title_memory_mb = 6144` is only an A/B test starting point for an 8 GB GPU, not a proven fix. Lower budgets have changed the failure mode in another 8 GB report without eliminating the failure.
 - The cubemap page-reuse test now compares the mapped tile identities of its own textures rather than a device-wide page count that can change when unrelated idle pages are reclaimed.
 
@@ -35,6 +36,15 @@ After building, an owner can try the experimental profile with a game folder the
 ```
 
 This command is not evidence that the target game runs successfully on the RX 6600.
+
+For the optional heap-window comparison:
+
+```powershell
+$env:XCL_HEAP_WINDOWS = "1"
+.\scripts\run-desktop-16gb.ps1 run "D:\path\to\game"
+```
+
+Unset `XCL_HEAP_WINDOWS` before the baseline run.
 
 ## Source and license
 

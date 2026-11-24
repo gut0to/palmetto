@@ -71,3 +71,5 @@ No notebook Intel Iris Xe, usando `CARGO_TARGET_DIR=target/upstream-merge` para 
 - Testes GPU pulados pelo script: 210 sem wave64, 1 sem heap windows e 1 sem GPU com wave32/64. As amostras `XCL_SAMPLE_*` não foram configuradas.
 
 O caminho de heap windows ainda não foi validado na RX 6600. Os resultados acima tampouco demonstram gameplay no desktop-alvo.
+
+Quando o desktop estiver disponível, comparar o perfil padrão com `XCL_HEAP_WINDOWS=1`, mantendo o mesmo build, jogo e rota. Registrar `XCL_ACTIVITY=1` e `XCL_DRED=1` nos dois runs; isso avalia o caminho de shader por descriptor heap e ajuda a separar suas falhas de alocação OOM de textura ou device removal.
