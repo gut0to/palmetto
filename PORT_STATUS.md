@@ -155,3 +155,17 @@ Validation on the development notebook with Intel Iris Xe, not the target RX 660
 - GPU skips: 214 without wave64, 15 without wave32, 2 without mesh shaders, 1 without either wave size, 1 without a GPU with 32- or 64-lane waves, 1 without heap windows, and 1 without wave32/wave64. The `XCL_SAMPLE_*` variables were unset.
 
 These are launcher and diagnostic checks on Iris Xe. They do not test the game or prove GPU compatibility or gameplay on the RX 6600.
+
+## Structured shader size fallback
+
+`develop` now bounds the structured HLSL emitted by the recompiler. If that output exceeds 128 bytes per byte of source program, translation retries in the `pc`-block form. This ports the upstream XCL fix for issue [#1307](https://github.com/xcl-dev/xcl/issues/1307), where a retail shader expanded to 148 MB of structured HLSL and about 14 MB in `pc` form because each control-flow guard repeated the pending skip flags.
+
+The synthetic regression test constructs 50 and 200 conditional forward jumps. It failed before the implementation because the 200-jump program stayed structured; it passes after the fallback, while the 50-jump program remains structured. This validates the size threshold and fallback selection without using game data.
+
+Validation on the development notebook with Intel Iris Xe, not the target RX 6600:
+
+- `cargo build --release --workspace --jobs 4`: completed successfully in 6m14s; one linker warning was emitted for `testgame-mw`.
+- `scripts/test.ps1`: exit code 0; the library suite reported 826 passed, 0 failed, 22 ignored, and the remaining workspace test binaries completed without failures. The script does not print an aggregate workspace total.
+- GPU skips: 214 without wave64, 15 without wave32, 2 without mesh shaders, 1 without either wave size, 1 without a GPU with 32- or 64-lane waves, 1 without heap windows, and 1 without wave32/wave64. The `XCL_SAMPLE_*` variables were unset.
+
+This reduces a measured shader-translation memory spike relevant to the game's retail shader pack, but it does not establish lower total game memory use, successful world loading, or gameplay on the RX 6600. No game files were used. AI-assisted: AI tools helped review the upstream change, port the implementation, add the regression test, and run validation.
