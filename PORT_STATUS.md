@@ -141,6 +141,8 @@ Palmetto is the project identity for this personal game port; XCL is its runtime
 
 The repository uses exactly two Palmetto branches: `main` is the current test-passed snapshot and `develop` is the active work branch based on `main`. Upstream XCL tracking refs are separate remote-tracking refs, not additional Palmetto branches. Neither branch's available-environment tests prove gameplay on the RX 6600.
 
+Repository audit on 2026-11-24: GitHub reports the `origin` repository as private, with `main` as its default branch and only the owner listed as a collaborator. The remote has exactly `main` and `develop`; local `main` matches `origin/main`, while `develop` contains local commits not yet pushed. Both branch trees were checked for tracked executable/game-package/dump/key extensions; none were found. `.gitignore` excludes the corresponding game artifacts.
+
 ## Port preflight and input diagnostics
 
 `develop` now validates an explicit launcher target before preparing a run, reports malformed PE regular/delay-import tables as inspection errors instead of showing an empty imports list, and warns when D3D12 wave-lane support could not be queried. The HLSL/DXC runtime path and its defaults are unchanged.
