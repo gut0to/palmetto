@@ -1,4 +1,4 @@
-# LeonidaPort: seleção e validação
+# Palmetto: status e validação
 
 Atualizado em 24/11/2026.
 
@@ -6,7 +6,7 @@ Atualizado em 24/11/2026.
 
 A pasta deste repositório é uma cópia de trabalho do XCL. Ele foi escolhido como base porque já implementa uma camada Xbox Series para Windows, recompila shaders RDNA2 para HLSL/DXIL e tem caminhos funcionais para títulos e testes sintéticos. O código do VIctory que já pode ser reutilizado aparece no XCL como o decoder BCpack com autorização específica do autor. Não copiei o VIctory inteiro nem fiz mistura de licenças.
 
-O checkout VIctory para consulta está fora deste repositório, em Documents/Codex/LeonidaPort-References/VIctory-reference. A licença do XCL é GPL-2.0-only; a do VIctory é GPL-3.0-or-later. O THIRD_PARTY.md do XCL registra uma permissão pontual para o decoder BCpack, não uma autorização geral. Fontes: https://github.com/ivall/xcl, https://github.com/ivall/xcl/blob/main/THIRD_PARTY.md, https://github.com/Marvisak/VIctory/blob/main/LICENSE.
+O checkout VIctory usado na auditoria ficou fora do repositório. A licença herdada do XCL é GPL-2.0-only; a do VIctory é GPL-3.0-or-later. O THIRD_PARTY.md registra a permissão específica para o decoder BCPack, não uma autorização geral. Consulte SOURCES.md para as citações e THIRD_PARTY.md para o registro completo.
 
 ## Hardware-alvo
 
@@ -30,23 +30,19 @@ Os comandos foram executados no notebook, que expôs Intel Iris Xe, não a RX 66
 - Testes GPU pulados: 207 sem GPU compatível, 2 sem wave64, 1 sem GPU com wave32/64.
 - As amostras XCL_SAMPLE_* não foram configuradas; testes que dependem de pacotes do jogo foram ignorados. Nenhum dado de jogo foi incluído.
 
-O log dessa execução, mantido fora do repositório, está em Documents/Codex/LeonidaPort-References/xcl-tests-radeon.log.
+O log dessa execução ficou fora do repositório.
 
 ## Validação do perfil local
 
-Em 24/11/2026, `scripts/test.ps1` concluiu com exit code 0 após os ajustes do perfil. A biblioteca principal teve 710 testes aprovados, 0 falhas e 21 ignorados; os executáveis de teste restantes do workspace também terminaram com sucesso. O relatório final contou 208 testes GPU sem wave64 e 1 sem GPU com wave32/64. Os testes `XCL_SAMPLE_*` não foram configurados e não foram executados.
+No commit `5038d496df1840cb82df1062c4baec973630c19d`, `scripts/test.ps1` concluiu com exit code 0 após os ajustes do perfil. A biblioteca principal teve 710 testes aprovados, 0 falhas e 21 ignorados; os executáveis de teste restantes do workspace também terminaram com sucesso. O relatório final contou 208 testes GPU sem wave64 e 1 sem GPU com wave32/64. Os testes `XCL_SAMPLE_*` não foram configurados e não foram executados.
 
 O teste de reutilização de páginas da cubemap falhava por comparar a contagem total do dispositivo: a alocação também recolhe páginas não relacionadas que ficaram ociosas por dois segundos. A checagem de teste foi ajustada para comparar as identidades dos tiles mapeados da textura original e da cópia. Essa é uma alteração apenas de teste, alinhada à correção proposta na PR upstream #447 (ainda aberta); não muda o runtime. A suíte completa passou após esse ajuste.
 
 O conjunto ainda não foi testado no desktop com Xeon E5-2680 v4 / RX 6600. O resultado acima é somente do notebook com Intel Iris Xe e não valida estabilidade em jogo real.
 
-## Limpeza das worktrees antigas
-
-Downloads mantém o repositório-base Leonida e uma worktree de PR, LeonidaSlot78, escolhida por tratar uma chamada D3D12 do runtime. A outra candidata com commit mais recente era apenas uma limpeza de teste. As demais worktrees foram movidas para Documents/Codex/LeonidaPRArchive, preservando arquivos ignorados e caches. Não foram apagadas.
-
 ## Perfil próprio para o desktop
 
-O branch `desktop-16gb` mantém o runtime do XCL como base completa e acrescenta ajustes pequenos voltados ao orçamento do hardware: o título recebe um aviso quando o orçamento anunciado ultrapassa a VRAM dedicada do adaptador, e compilações prioritárias de shaders que podem ignorar a reserva de memória ficam limitadas a duas simultâneas por padrão (configurável até seis). `scripts/run-desktop-16gb.ps1` usa quatro trabalhadores de DXC e esse limite de duas compilações, sem sobrescrever variáveis de ambiente já definidas.
+A branch estável `main` mantém o runtime do XCL como base completa e acrescenta ajustes pequenos voltados ao orçamento do hardware: o título recebe um aviso quando o orçamento anunciado ultrapassa a VRAM dedicada do adaptador, e compilações prioritárias de shaders que podem ignorar a reserva de memória ficam limitadas a duas simultâneas por padrão (configurável até seis). `scripts/run-desktop-16gb.ps1` usa quatro trabalhadores de DXC e esse limite de duas compilações, sem sobrescrever variáveis de ambiente já definidas.
 
 Para a RX 6600, o padrão do console (13.824 MiB) ainda excede os 8 GB da placa. `title_memory_mb = 6144` é documentado apenas como ponto inicial para um teste A/B, não como correção comprovada. A issue #1337 relata que valores menores mudaram o momento/modo da falha, mas não impediram o encerramento em outra placa de 8 GB. Não alteramos o orçamento automaticamente.
 
@@ -54,4 +50,4 @@ Este checkout ainda não é uma versão estável ou jogável verificada no deskt
 
 ## Uso de IA
 
-Codex Desktop com o modelo GPT-6 auxiliou na análise do repositório, nos ajustes locais do perfil, na correção da checagem de teste e na execução dos comandos. A execução de jogos no hardware-alvo ainda precisa de validação humana no desktop.
+AI-assisted: GPT-6 helped analyze the source tree, adjust the local hardware profile, fix the test assertion, and run build and test commands. Gameplay on the target desktop still needs validation there.
