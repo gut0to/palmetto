@@ -432,6 +432,16 @@ pub fn video_memory() -> Option<(u64, u64)> {
     }
 }
 
+/// Local-segment usage and budget for this exact device's adapter.
+pub(super) unsafe fn local_video_memory_info(dev: &ID3D12Device) -> Option<(u64, u64, u64)> {
+    let luid = dev.GetAdapterLuid();
+    let factory: IDXGIFactory4 = CreateDXGIFactory1().ok()?;
+    let adapter: IDXGIAdapter3 = factory.EnumAdapterByLuid(luid).ok()?;
+    let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local).ok()?;
+    Some((local.CurrentUsage, local.Budget, local.AvailableForReservation))
+}
+
 /// The device runs only 32-lane waves: wave64 compute, mesh and geometry programs need the
 /// split form (`Options::split_wave64`). Unknown device: assume so.
 fn wave32_only(device: *mut c_void) -> bool {

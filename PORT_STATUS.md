@@ -88,3 +88,18 @@ Validation ran on the Windows notebook with Intel Iris Xe, not the RX 6600:
 - Regression cases exercise an invalid 4 GiB memory source, a 4 GiB range against a 1-byte file, a BC7 physical destination larger than its page array, and an impossible reservation. No game data was used.
 
 These results validate DirectStorage bounds and error handling; they do not validate total game memory pressure, gameplay, or stability on the target desktop.
+
+## Texture page-pool OOM diagnostics
+
+Upstream issue [#1337](https://github.com/xcl-dev/xcl/issues/1337) reports world-streaming failures on an 8 GB GPU with 16 GB system RAM. Lowering `title_memory_mb` changed the failure mode but did not eliminate it, so Palmetto does not change the budget or reclaim pages whose lifetime is still owned by the title.
+
+On the first failed page-pool `CreateHeap`, `develop` now logs local DXGI memory usage, budget, and available reservation together with allocated pool bytes, free/cooling tiles, busy/idle title and extra pages, and mapped/unmapped targets. Later failures are counted at powers of two with their HRESULT. The snapshot reads the existing page state and does not change allocation or mapping behavior.
+
+Validation on the development notebook (Intel Iris Xe, not the target RX 6600):
+
+- `cargo test -p xcl --lib -- --test-threads=1`: 739 passed, 0 failed, 21 ignored.
+- `cargo build --release --workspace --jobs 4`: completed successfully.
+- `scripts/test.ps1`: completed successfully. It skipped 210 GPU tests without wave64, 1 without heap windows, and 1 without a GPU with 32- or 64-lane waves. Game-data tests were skipped because the `XCL_SAMPLE_*` variables were not set.
+- The synthetic page-pool snapshot test passed. No game data was used.
+
+This instrumentation only runs when page-pool `CreateHeap` fails. A device removal without a preceding heap failure or a TDR is outside its scope; capture `XCL_DRED=1` separately for those cases. A real streaming run on the RX 6600 is still needed to correlate the diagnostics with the failure. This does not validate gameplay or change allocation behavior.

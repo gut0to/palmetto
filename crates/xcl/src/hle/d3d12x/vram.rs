@@ -220,6 +220,51 @@ struct Target {
     used_extra: Vec<(usize, usize)>,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PagePoolSnapshot {
+    pool_count: usize,
+    pool_bytes: usize,
+    free_tiles: usize,
+    cooling_tiles: usize,
+    title_busy: usize,
+    title_idle: usize,
+    extra_busy: usize,
+    extra_idle: usize,
+    targets_mapped: usize,
+    targets_unmapped: usize,
+}
+
+fn page_use_counts<'a>(pages: impl Iterator<Item = &'a Page>) -> (usize, usize) {
+    pages.fold((0, 0), |(busy, idle), page| if page.users > 0 { (busy + 1, idle) } else { (busy, idle + 1) })
+}
+
+fn page_pool_snapshot(
+    pool_count: usize,
+    free_tiles: usize,
+    cooling_tiles: usize,
+    pages: &std::collections::HashMap<usize, Page>,
+    extra_pages: &std::collections::HashMap<(usize, usize), Page>,
+    targets: &std::collections::HashMap<usize, Target>,
+) -> PagePoolSnapshot {
+    let (title_busy, title_idle) = page_use_counts(pages.values());
+    let (extra_busy, extra_idle) = page_use_counts(extra_pages.values());
+    let (targets_mapped, targets_unmapped) = targets.values().fold((0, 0), |(mapped, unmapped), target| {
+        if target.mapped { (mapped + 1, unmapped) } else { (mapped, unmapped + 1) }
+    });
+    PagePoolSnapshot {
+        pool_count,
+        pool_bytes: pool_count.saturating_mul(POOL_PAGES as usize * PAGE),
+        free_tiles,
+        cooling_tiles,
+        title_busy,
+        title_idle,
+        extra_busy,
+        extra_idle,
+        targets_mapped,
+        targets_unmapped,
+    }
+}
+
 /// The title's pages of video memory for tiled textures (see the module's comment).
 struct Pages {
     queue: ID3D12CommandQueue,
@@ -241,6 +286,8 @@ struct Pages {
     targets: std::collections::HashMap<usize, Target>,
     /// queue → the fence value it last waited for
     waited: std::collections::HashMap<usize, u64>,
+    /// failed pool heaps; the first failure includes a full adapter and pool snapshot
+    heap_failures: u64,
 }
 
 // D3D12 objects are free-threaded
@@ -273,6 +320,7 @@ impl Pages {
             idle: std::collections::VecDeque::new(),
             targets: std::collections::HashMap::new(),
             waited: std::collections::HashMap::new(),
+            heap_failures: 0,
         })
     }
 
@@ -297,7 +345,36 @@ impl Pages {
         };
         let mut heap: Option<ID3D12Heap> = None;
         if let Err(e) = super::title_textures::own_work(|| dev.CreateHeap(&desc, &mut heap)) {
-            crate::xlog_warn!("D3D12.X: no video memory for more pages of title textures ({e})");
+            self.heap_failures = self.heap_failures.saturating_add(1);
+            if self.heap_failures == 1 {
+                let snapshot = page_pool_snapshot(self.pools.len(), self.free.len(), self.cooling.len(), &self.pages, &self.extra_pages, &self.targets);
+                let mib = |bytes: u64| bytes as f64 / (1u64 << 20) as f64;
+                let memory = super::real::local_video_memory_info(dev)
+                    .map(|(usage, budget, available)| {
+                        format!(
+                            "local usage {:.1} MiB, budget {:.1} MiB, reservation available {:.1} MiB",
+                            mib(usage),
+                            mib(budget),
+                            mib(available)
+                        )
+                    })
+                    .unwrap_or_else(|| "local GPU memory info unavailable".to_owned());
+                crate::xlog_warn!(
+                    "D3D12.X: failed to create a heap for more pages of title textures ({e}); {memory}; pools={} ({} MiB), free tiles={}, cooling tiles={}, title pages busy/idle={}/{}, extra pages busy/idle={}/{}, targets mapped/unmapped={}/{}",
+                    snapshot.pool_count,
+                    snapshot.pool_bytes >> 20,
+                    snapshot.free_tiles,
+                    snapshot.cooling_tiles,
+                    snapshot.title_busy,
+                    snapshot.title_idle,
+                    snapshot.extra_busy,
+                    snapshot.extra_idle,
+                    snapshot.targets_mapped,
+                    snapshot.targets_unmapped
+                );
+            } else if self.heap_failures.is_power_of_two() {
+                crate::xlog_warn!("D3D12.X: title texture page-pool CreateHeap has failed {} times (latest {e})", self.heap_failures);
+            }
             return None;
         }
         self.pools.push(heap?);
@@ -740,6 +817,34 @@ mod tests {
         assert_eq!(heap_ranges(1, &tiles), [(false, 0, 2), (true, 0, 2), (false, 0, 3)]);
         // shared pages out of order: runs break where the tiles do
         assert_eq!(heap_ranges(0, &[(0, 3), (0, 1), (0, 2)]), [(true, 3, 1), (true, 1, 2)]);
+    }
+
+    #[test]
+    fn page_pool_snapshot_counts_busy_idle_and_mapped_state() {
+        use std::collections::HashMap;
+        let now = Instant::now();
+        let pages = HashMap::from([
+            (0x10000, Page { tile: (0, 0), users: 1, idle_since: None }),
+            (0x20000, Page { tile: (0, 1), users: 0, idle_since: Some(now) }),
+        ]);
+        let extra_pages = HashMap::from([((0x30000, 4), Page { tile: (1, 0), users: 2, idle_since: None })]);
+        let targets = HashMap::from([
+            (1, Target { va: 0, console_bytes: None, total: 1, mapped: true, used: Vec::new(), used_extra: Vec::new() }),
+            (2, Target { va: 0, console_bytes: None, total: 1, mapped: false, used: Vec::new(), used_extra: Vec::new() }),
+        ]);
+
+        assert_eq!(page_pool_snapshot(2, 17, 3, &pages, &extra_pages, &targets), PagePoolSnapshot {
+            pool_count: 2,
+            pool_bytes: 2 * POOL_PAGES as usize * PAGE,
+            free_tiles: 17,
+            cooling_tiles: 3,
+            title_busy: 1,
+            title_idle: 1,
+            extra_busy: 1,
+            extra_idle: 0,
+            targets_mapped: 1,
+            targets_unmapped: 1,
+        });
     }
 
     /// Idle pages go back after `IDLE`, and a sweep looks at the queue of idle pages alone: one

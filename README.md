@@ -13,6 +13,7 @@ Palmetto is a personal, experimental Windows compatibility project for an Xbox S
 - The release workspace build and automated test suite completed on the development notebook, which has Intel Iris Xe graphics.
 - The target RX 6600 desktop has not been tested. GPU tests requiring capabilities absent from the notebook were skipped; no game data was configured or included.
 - Palmetto warns when the title's requested memory budget exceeds the adapter's dedicated VRAM and limits urgent title-blocking shader compilations to two by default.
+- The first texture-page pool `CreateHeap` failure logs the adapter's local usage, DXGI budget and available reservation, alongside pool, page and target counts. It does not change the budget or allocation policy.
 - `scripts/run-desktop-16gb.ps1` starts XCL with four DXC workers and the urgent compile limit. It preserves environment overrides already set by the user.
 - The descriptor-heap memory-window shader path is experimental and disabled by default. To compare it on the target desktop, set `$env:XCL_HEAP_WINDOWS = "1"` before invoking the launch script, then repeat with the variable unset and the same build and route. This path has not been validated on the RX 6600; some driver configurations fail to compile or create its window views.
 - `title_memory_mb = 6144` is only an A/B test starting point for an 8 GB GPU, not a proven fix. Lower budgets have changed the failure mode in another 8 GB report without eliminating the failure.
