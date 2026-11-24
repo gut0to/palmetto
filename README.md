@@ -107,6 +107,27 @@ next to `xcl.exe`, directly next to `xcl.exe`, in `%LOCALAPPDATA%\XCL\D3D12\`, o
   64-lane waves, most for groups of several waves; wave64 vertex and pixel shaders that read lanes 32–63
   can still differ there. Test results on other GPUs: [#42](https://github.com/ivall/xcl/issues/42).
 
+### 8 GB VRAM / 16 GB RAM profile
+
+The default Series X title-memory budget is 13,824 MiB. XCL now logs a warning when that budget is
+larger than the selected adapter's dedicated VRAM. The warning does not change the title's budget
+or make an oversized title fit. For an 8 GB adapter, `title_memory_mb = 6144` in the per-title
+`xcl.toml` is a starting point for an A/B run, not a verified fix; compare logs and device-removal
+results on the target PC.
+
+Shader compilations that unblock a waiting title can bypass the normal memory reserve. This project
+limits those urgent compiles to two at once by default; `XCL_DXC_WANTED_AT_ONCE` can raise the cap
+up to six. `XCL_DXC_THREADS` controls the total compiler workers. The optional
+`scripts/run-desktop-16gb.ps1` wrapper uses four workers and the two-compile cap, while respecting
+values already set in the environment:
+
+```powershell
+.\scripts\run-desktop-16gb.ps1 run D:\Game
+```
+
+These settings reduce peak concurrent compile pressure; they do not guarantee that a title's asset
+set fits in 16 GB of system RAM or 8 GB of VRAM.
+
 ```powershell
 cargo build --release --workspace          # target\release\xcl.exe
 

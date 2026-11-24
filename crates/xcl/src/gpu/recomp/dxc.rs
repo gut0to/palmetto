@@ -377,9 +377,34 @@ struct Job {
 /// Whether one of the title's threads waits for a compile (asked again while it is held back).
 pub type Wanted = Box<dyn Fn() -> bool + Send>;
 
-/// Compiles the title waits for that go on at once however little commit is left (each takes
-/// 0.1 – 0.7 GB).
-const WANTED_AT_ONCE: usize = 6;
+/// The title-waiting compiles that may bypass the memory reserve. Keep the default conservative
+/// for the 16 GB target; `XCL_DXC_WANTED_AT_ONCE` lets a user with more headroom raise it.
+const DEFAULT_WANTED_AT_ONCE: usize = 2;
+const MAX_WANTED_AT_ONCE: usize = 6;
+
+fn wanted_at_once_from(value: Option<&str>) -> usize {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_WANTED_AT_ONCE).clamp(1, MAX_WANTED_AT_ONCE)
+}
+
+fn wanted_at_once() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| wanted_at_once_from(std::env::var("XCL_DXC_WANTED_AT_ONCE").ok().as_deref()))
+}
+
+/// Atomically reserve one of the limited low-memory slots. `fetch_add` after a separate load
+/// can exceed the cap when several title-waiting compiles wake together.
+fn reserve_below(working: &std::sync::atomic::AtomicUsize, limit: usize) -> bool {
+    let mut current = working.load(Ordering::Acquire);
+    loop {
+        if current >= limit {
+            return false;
+        }
+        match working.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(now) => current = now,
+        }
+    }
+}
 
 /// Compile threads (DXC workers, and the PSO workers of `pso_async` that feed them): every core
 /// but one, `XCL_DXC_THREADS` to choose. Memory is what `wait_for_memory` watches: a retail
@@ -421,9 +446,9 @@ impl Drop for MemorySlot {
 /// time – it goes when no other is running (and after a minute in any case). Each compile used
 /// to wait the minute while commit was short: with XDefiant's own 10 GB committed, 4 GB were
 /// left, and its last cold-cache shaders came a few a minute. One that the title waits for
-/// (`wanted`) goes on at once too, up to `WANTED_AT_ONCE`: at a retail title's world loading five
-/// of its threads waited for cold compiles, four of which stood in this queue, until its watchdog
-/// ended it.
+/// (`wanted`) may bypass the reserve up to `XCL_DXC_WANTED_AT_ONCE` (2 by default): at a retail
+/// title's world loading five of its threads waited for cold compiles, four of which stood in this
+/// queue, until its watchdog ended it. The cap bounds the extra commit those urgent jobs can use.
 pub fn wait_for_memory(wanted: &Wanted) -> MemorySlot {
     use std::sync::atomic::Ordering;
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -433,8 +458,11 @@ pub fn wait_for_memory(wanted: &Wanted) -> MemorySlot {
         m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
         let need = (RESERVE_GB.load(Ordering::Relaxed) << 30) + ((WORKING.load(Ordering::Acquire) as u64) << 30);
         let plenty = unsafe { GlobalMemoryStatusEx(&mut m) } == 0 || m.ullAvailPageFile >= need;
-        if plenty || start.elapsed().as_secs() >= 60 || (WORKING.load(Ordering::Acquire) < WANTED_AT_ONCE && wanted()) {
+        if plenty || start.elapsed().as_secs() >= 60 {
             WORKING.fetch_add(1, Ordering::AcqRel);
+            return MemorySlot;
+        }
+        if wanted() && reserve_below(&WORKING, wanted_at_once()) {
             return MemorySlot;
         }
         if WORKING.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -905,6 +933,36 @@ mod cache_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    #[test]
+    fn wanted_compile_limit_defaults_to_two_and_clamps_overrides() {
+        assert_eq!(wanted_at_once_from(None), 2);
+        assert_eq!(wanted_at_once_from(Some("invalid")), 2);
+        assert_eq!(wanted_at_once_from(Some(" 3 ")), 3);
+        assert_eq!(wanted_at_once_from(Some("0")), 1);
+        assert_eq!(wanted_at_once_from(Some("99")), MAX_WANTED_AT_ONCE);
+    }
+
+    #[test]
+    fn wanted_compile_reservations_never_exceed_the_limit() {
+        const THREADS: usize = 12;
+        const LIMIT: usize = 2;
+        let working = AtomicUsize::new(0);
+        let admitted = AtomicUsize::new(0);
+        let gate = std::sync::Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    gate.wait();
+                    if reserve_below(&working, LIMIT) {
+                        admitted.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(admitted.load(Ordering::SeqCst), LIMIT);
+        assert_eq!(working.load(Ordering::SeqCst), LIMIT);
+    }
 
     fn synthetic_dxil(marker: u8) -> Vec<u8> {
         let mut b = vec![0u8; 68];

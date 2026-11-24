@@ -499,6 +499,7 @@ pub fn init() -> Result<String, String> {
         let factory: IDXGIFactory6 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).map_err(|e| format!("DXGI: {e}"))?;
         let mut device: Option<ID3D12Device> = None;
         let mut name = String::new();
+        let mut dedicated_mb = 0usize;
         let sel = crate::gpu::adapter::Selector::from_env_or(&cfg.d3d12_adapter);
         if sel != crate::gpu::adapter::Selector::Warp {
             let mut list = crate::gpu::adapter::candidates(&factory, &sel);
@@ -509,7 +510,8 @@ pub fn init() -> Result<String, String> {
             for (adapter, desc) in list {
                 if let Ok(dev) = crate::gpu::agility::create_device(&adapter, D3D_FEATURE_LEVEL_12_0) {
                     device = Some(dev);
-                    name = format!("{} ({} MiB VRAM)", crate::gpu::adapter::name(&desc), desc.DedicatedVideoMemory >> 20);
+                    dedicated_mb = desc.DedicatedVideoMemory >> 20;
+                    name = format!("{} ({} MiB VRAM)", crate::gpu::adapter::name(&desc), dedicated_mb);
                     break;
                 }
             }
@@ -524,6 +526,13 @@ pub fn init() -> Result<String, String> {
                 d
             }
         };
+        if cfg.title_memory_budget_exceeds_adapter(dedicated_mb as u64) {
+            crate::xlog_warn!(
+                "D3D12: title memory budget is {} MiB, above this adapter's {} MiB dedicated VRAM; streaming may fail, set title_memory_mb in the per-title xcl.toml to try a lower budget",
+                cfg.title_memory_budget_mb(),
+                dedicated_mb
+            );
+        }
         if debug {
             // the debug layer's messages into XCL's log (they otherwise go to a debugger only)
             if let Ok(q) = device.cast::<ID3D12InfoQueue1>() {

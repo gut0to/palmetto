@@ -121,6 +121,11 @@ impl Config {
             v => v,
         }
     }
+
+    /// Whether the title's reported budget is larger than the adapter's dedicated VRAM.
+    pub fn title_memory_budget_exceeds_adapter(&self, dedicated_mb: u64) -> bool {
+        dedicated_mb != 0 && self.title_memory_budget_mb() > dedicated_mb
+    }
 }
 
 /// Mount target of the persistent local storage drive (`XPersistentLocalStorageGetPath`).
@@ -351,6 +356,17 @@ mod tests {
         let mut c = Config::default();
         c.resolve(Some(&manifest));
         assert_eq!((c.title_memory.as_str(), c.title_memory_mb), ("standard", 13_824));
+    }
+
+    #[test]
+    fn title_memory_budget_warns_when_it_exceeds_dedicated_vram() {
+        let mut c = Config::default();
+        c.resolve(None);
+        assert!(c.title_memory_budget_exceeds_adapter(8_192));
+        assert!(!c.title_memory_budget_exceeds_adapter(16_384));
+        assert!(!c.title_memory_budget_exceeds_adapter(0));
+        c.title_memory_mb = 6_144;
+        assert!(!c.title_memory_budget_exceeds_adapter(8_192));
     }
 
     #[test]
