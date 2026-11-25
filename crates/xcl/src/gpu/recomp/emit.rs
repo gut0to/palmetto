@@ -1652,9 +1652,9 @@ impl Em {
 
     /// The sampler of the MIMG instruction at `pc`: a static sampler when its S# is constant
     /// (register `static_sampler_base + i`, space 1), else the sampler heap entry S# word 3
-    /// [11:0] names (XCL shader ABI).
+    /// [11:0] names (XCL shader ABI), at most the last of `SAMPLER_LIMIT`.
     fn sampler_ref(&mut self, pc: u64, comparison: bool, s3: &str) -> String {
-        let Some(&w) = self.static_ss.get(&pc) else { return format!("SamplerDescriptorHeap[NonUniformResourceIndex({s3} & 0xFFFu)]") };
+        let Some(&w) = self.static_ss.get(&pc) else { return format!("SamplerDescriptorHeap[NonUniformResourceIndex(min({s3} & 0xFFFu, {}u))]", super::SAMPLER_LIMIT - 1) };
         let i = match self.static_used.iter().position(|&x| x == (w, comparison)) {
             Some(i) => i,
             None => {

@@ -2874,6 +2874,12 @@ fn image_views_past_the_view_limit_name_null_views() {
     }
     // the UAV of a T# is at word 0 + 1, compared as such
     assert!(t.hlsl.contains(" + 1u) < 1000000u ? ("));
+    // a sampler index (S# word 3 [11:0], up to 4095) stays in a shader-visible sampler heap
+    let samplers: Vec<&str> = t.hlsl.split("SamplerDescriptorHeap[NonUniformResourceIndex(").skip(1).collect();
+    assert!(!samplers.is_empty());
+    for s in &samplers {
+        assert!(s.starts_with("min(") && s.contains(&format!(" & 0xFFFu, {}u))]", super::SAMPLER_LIMIT - 1)), "a sampler index without the clamp: {}", &s[..s.len().min(60)]);
+    }
 
     if super::dxc::location().is_err() {
         runner::skip_test("no DXC");

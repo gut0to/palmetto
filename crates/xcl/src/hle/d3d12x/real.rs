@@ -1079,6 +1079,18 @@ unsafe extern "system" fn heap_gpu_start_x(this: *mut c_void) -> u64 {
     h
 }
 
+/// PC samplers of a console sampler heap of `n` slots: a shader-visible one gets
+/// `recomp::SAMPLER_LIMIT`, so every index a translated program takes (S# word 3 [11:0], at most
+/// the last of them) names a sampler of the bound heap; a larger one (the PC refuses it) and a
+/// CPU-only one keep their size.
+fn sampler_heap_len(n: u32, visible: bool) -> u32 {
+    if visible {
+        n.max(crate::gpu::recomp::SAMPLER_LIMIT)
+    } else {
+        n
+    }
+}
+
 unsafe extern "system" fn dev_create_descriptor_heap_x(this: *mut c_void, desc: *const [u32; 4], riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
     let mut d = if desc.is_null() { [u32::MAX; 4] } else { *desc };
     d[0] = pc_heap_type(d[0]);
@@ -1089,8 +1101,8 @@ unsafe extern "system" fn dev_create_descriptor_heap_x(this: *mut c_void, desc: 
     }
     // views: an SRV / UAV pair per console slot (in the shared shader-visible heap, the
     // title's own a CPU-only mirror – `console_heap`); samplers: one per slot
-    let pc_n = if sampler { d[1] } else { d[1].saturating_mul(2) };
     let visible = d[2] & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE.0 as u32 != 0;
+    let pc_n = if sampler { sampler_heap_len(d[1], visible) } else { d[1].saturating_mul(2) };
     let shared = match ID3D12Device::from_raw_borrowed(&this) {
         Some(dev) if !sampler && !desc.is_null() => super::console_heap::shared_heap(dev),
         _ => false,
@@ -1121,7 +1133,8 @@ unsafe extern "system" fn dev_create_descriptor_heap_x(this: *mut c_void, desc: 
                 MinLOD: 0.0,
                 MaxLOD: 0.0,
             };
-            for k in 0..d[1] as u64 {
+            // the PC samplers past the title's slots too (`sampler_heap_len`)
+            for k in 0..pc_n as u64 {
                 dev.CreateSampler(&zero, D3D12_CPU_DESCRIPTOR_HANDLE { ptr: (cpu + k * inc as u64) as usize });
             }
         }
@@ -6326,6 +6339,25 @@ mod srv_tests {
             assert_eq!(resource_dim_to_view(&desc), dim, "{samples} samples, {slices} slices");
             assert_eq!(v.ViewDimension.0, dim);
         }
+    }
+}
+
+#[cfg(test)]
+mod sampler_heap_tests {
+    use super::*;
+
+    /// A shader-visible console sampler heap has a PC sampler for every index a translated
+    /// program can take (`recomp::SAMPLER_LIMIT`); a CPU-only one and one the PC would refuse
+    /// for its size keep their own.
+    #[test]
+    fn visible_sampler_heaps_cover_every_translated_index() {
+        let limit = crate::gpu::recomp::SAMPLER_LIMIT;
+        assert_eq!(limit, D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE, "D3D12's largest shader-visible sampler heap");
+        assert_eq!(sampler_heap_len(16, true), limit);
+        assert_eq!(sampler_heap_len(0, true), limit);
+        assert_eq!(sampler_heap_len(limit, true), limit);
+        assert_eq!(sampler_heap_len(limit + 1, true), limit + 1, "too large for the PC either way");
+        assert_eq!(sampler_heap_len(16, false), 16, "CPU only: never bound");
     }
 }
 

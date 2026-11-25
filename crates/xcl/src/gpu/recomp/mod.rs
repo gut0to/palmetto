@@ -82,6 +82,12 @@ pub const MEM_HEAP_BASE: u32 = 0;
 /// lost device on AMD and a hang on NVIDIA from one (docs/VICTORY_FORK_COMPARISON.md).
 pub const VIEW_LIMIT: u32 = 1_000_000;
 
+/// Samplers of a shader-visible sampler heap (D3D12's most, 2048). An S# names its sampler
+/// with word 3 [11:0], up to 4095: a translated program takes at most the last of these, and
+/// console sampler heaps that are shader visible have that many PC samplers (those past the
+/// title's slots are the sampler of an S# of zeros, as unwritten slots), so every index names one.
+pub const SAMPLER_LIMIT: u32 = 2048;
+
 /// First typed null view in the shared heap, after the memory windows' raw UAVs: the SRVs of
 /// `NULL_SRV_KINDS`, then the UAVs of `NULL_UAV_KINDS`, in that order.
 pub const NULL_VIEW_BASE: u32 = MEM_HEAP_BASE + crate::gpu::uma::MAX_WINDOWS as u32;
