@@ -42,7 +42,7 @@ O conjunto ainda não foi testado no desktop com Xeon E5-2680 v4 / RX 6600. O re
 
 ## Perfil próprio para o desktop
 
-A branch estável `main` mantém o runtime do XCL como base completa e acrescenta ajustes pequenos voltados ao orçamento do hardware: o título recebe um aviso quando o orçamento anunciado ultrapassa a VRAM dedicada do adaptador, e compilações prioritárias de shaders que podem ignorar a reserva de memória ficam limitadas a duas simultâneas por padrão (configurável até seis). `scripts/run-desktop-16gb.ps1` usa quatro trabalhadores de DXC e esse limite de duas compilações, sem sobrescrever variáveis de ambiente já definidas.
+A branch estável `main` mantém o runtime do XCL como base completa e acrescenta ajustes pequenos voltados ao orçamento do hardware: o título recebe um aviso quando o orçamento anunciado ultrapassa a VRAM dedicada do adaptador, e compilações prioritárias de shaders que podem ignorar a reserva de memória ficam limitadas a duas simultâneas por padrão (configurável até seis). `scripts/run-desktop-16gb.ps1` usa quatro trabalhadores de DXC e esse limite de duas compilações, sem sobrescrever variáveis de ambiente já definidas. Se `XCL_NETWORK` não estiver definido ou estiver em branco, o script usa `0` somente durante a execução e restaura o ambiente do PowerShell ao terminar; um valor não vazio definido explicitamente é respeitado.
 
 Para a RX 6600, o padrão do console (13.824 MiB) ainda excede os 8 GB da placa. `title_memory_mb = 6144` é documentado apenas como ponto inicial para um teste A/B, não como correção comprovada. A issue #1337 relata que valores menores mudaram o momento/modo da falha, mas não impediram o encerramento em outra placa de 8 GB. Não alteramos o orçamento automaticamente.
 

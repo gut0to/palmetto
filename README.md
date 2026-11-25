@@ -55,6 +55,7 @@ After building, an owner can try the experimental profile with a game folder the
 ```
 
 This command is not evidence that the target game runs successfully on the RX 6600.
+The launcher defaults `XCL_NETWORK` to `0` for the run, matching the first-run diagnostic guidance in [HANDOFF.md](HANDOFF.md); an explicitly set nonblank value is preserved and honored.
 
 For the optional heap-window comparison:
 

@@ -11,8 +11,10 @@ if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
 
 $oldThreads = $env:XCL_DXC_THREADS
 $oldWanted = $env:XCL_DXC_WANTED_AT_ONCE
+$oldNetwork = $env:XCL_NETWORK
 if ([string]::IsNullOrWhiteSpace($oldThreads)) { $env:XCL_DXC_THREADS = "4" }
 if ([string]::IsNullOrWhiteSpace($oldWanted)) { $env:XCL_DXC_WANTED_AT_ONCE = "2" }
+if ([string]::IsNullOrWhiteSpace($oldNetwork)) { $env:XCL_NETWORK = "0" }
 
 try {
     & $exe @args
@@ -23,6 +25,8 @@ finally {
     else { $env:XCL_DXC_THREADS = $oldThreads }
     if ($null -eq $oldWanted) { Remove-Item Env:XCL_DXC_WANTED_AT_ONCE -ErrorAction SilentlyContinue }
     else { $env:XCL_DXC_WANTED_AT_ONCE = $oldWanted }
+    if ($null -eq $oldNetwork) { Remove-Item Env:XCL_NETWORK -ErrorAction SilentlyContinue }
+    else { $env:XCL_NETWORK = $oldNetwork }
 }
 
 exit $result
