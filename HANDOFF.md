@@ -22,9 +22,9 @@ Keep the XCL GPL-2.0-only license, all source notices, the detailed third-party 
 
 ## Next port milestone
 
-Run a baseline on the target desktop with the standard HLSL/DXC route and the locally installed game. For this first diagnostic run, set `XCL_NETWORK=0`: a previous bring-up showed the title's crash reporter reaching system WinHTTP and attempting to upload a process minidump, so XCL also hooks Windows WinHTTP, WinINet, and Winsock when this setting is enabled. Loopback and local-name traffic still work. Check `logs\xcl.log` for a warning if any system hooks could not be installed; do not assume every path was blocked if that warning appears. The implementation is in `crates/xcl/src/hle/netoff.rs`.
+Run a baseline on the target desktop with the standard HLSL/DXC route and the locally installed game. For this first diagnostic run, use `XCL_NETWORK=0`: a previous bring-up showed the title's crash reporter reaching system WinHTTP and attempting to upload a process minidump, so XCL also hooks Windows WinHTTP, WinINet, and Winsock when this setting is enabled. Loopback and local-name traffic still work. The `scripts/run-desktop-16gb.ps1` wrapper sets this value for `run` when it is unset; set it explicitly for a direct `inspect` call. Check `logs\xcl.log` for a warning if any system hooks could not be installed; do not assume every path was blocked if that warning appears. The implementation is in `crates/xcl/src/hle/netoff.rs`.
 
-In PowerShell, set the variable for the inspect and run commands, then remove it:
+For direct `xcl.exe` commands, set the variable for both the inspect and run commands, then remove it:
 
 ```powershell
 $env:XCL_NETWORK = "0"
