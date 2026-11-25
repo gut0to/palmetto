@@ -73,6 +73,40 @@ mod heap_window_tests;
 /// window k is raw UAV `MEM_HEAP_BASE + k`.
 pub const MEM_HEAP_BASE: u32 = 0;
 
+/// Descriptors of the shader-visible heap a translated program may index for an image: 1 000 000,
+/// what every D3D12 device takes in a shader-visible CBV/SRV/UAV heap, so translations do not
+/// depend on the device (the caches' keys, `xcl shaders --precompile`). The shared heap holds
+/// no more (`console_heap`). An image T# whose view (SRV at word 0, UAV at word 0 + 1) lies at
+/// or past it names the typed null view of its kind instead (`null_view`): T# words are title
+/// memory, and an index past the bound heap is undefined in D3D12 – a running fork reported a
+/// lost device on AMD and a hang on NVIDIA from one (docs/VICTORY_FORK_COMPARISON.md).
+pub const VIEW_LIMIT: u32 = 1_000_000;
+
+/// First typed null view in the shared heap, after the memory windows' raw UAVs: the SRVs of
+/// `NULL_SRV_KINDS`, then the UAVs of `NULL_UAV_KINDS`, in that order.
+pub const NULL_VIEW_BASE: u32 = MEM_HEAP_BASE + crate::gpu::uma::MAX_WINDOWS as u32;
+/// texture kinds (the `Texture…` / `RWTexture…` suffix) with a null SRV / a null UAV
+pub const NULL_SRV_KINDS: [&str; 7] = ["1D", "2D", "3D", "CubeArray", "1DArray", "2DArray", "2DMS"];
+pub const NULL_UAV_KINDS: [&str; 5] = ["1D", "2D", "3D", "1DArray", "2DArray"];
+/// typed null views in the shared heap
+pub const NULL_VIEWS: u32 = (NULL_SRV_KINDS.len() + NULL_UAV_KINDS.len()) as u32;
+
+/// The shared heap index of the null SRV (or, with `uav`, UAV) of texture `kind` (None: no
+/// null view of that kind).
+pub fn null_view(uav: bool, kind: &str) -> Option<u32> {
+    let (kinds, first) = if uav { (&NULL_UAV_KINDS[..], NULL_VIEW_BASE + NULL_SRV_KINDS.len() as u32) } else { (&NULL_SRV_KINDS[..], NULL_VIEW_BASE) };
+    kinds.iter().position(|&k| k == kind).map(|i| first + i as u32)
+}
+
+/// The HLSL index of a view of texture `kind` at `index` (a uint expression): `index` while it
+/// lies below `VIEW_LIMIT`, else the null view of that kind. Unchanged for a kind without one.
+pub(crate) fn view_index(index: &str, uav: bool, kind: &str) -> String {
+    match null_view(uav, kind) {
+        Some(null) => format!("(({index}) < {VIEW_LIMIT}u ? ({index}) : {null}u)"),
+        None => index.to_string(),
+    }
+}
+
 /// Flag in a memory-windows count (`pso::mem_windows`, the translation caches' keys):
 /// `Options::heap_windows`. `translate` takes it out of `mem_windows`.
 pub const HEAP_WINDOWS: u32 = 0x100;

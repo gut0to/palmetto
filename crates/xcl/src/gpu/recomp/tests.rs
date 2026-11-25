@@ -2827,6 +2827,61 @@ fn gpu_packed_math_dots_movrel() {
     }
 }
 
+/// Every image access indexes the shader-visible heap through `view_index`: an index at or past
+/// `VIEW_LIMIT` (a T# is title memory) names the null view of its kind, never a descriptor past
+/// the bound heap (undefined in D3D12; a lost device on AMD, as a running fork reported). An
+/// index below it is used as it is.
+#[test]
+fn image_views_past_the_view_limit_name_null_views() {
+    use super::{null_view, view_index, NULL_SRV_KINDS, NULL_VIEWS, NULL_VIEW_BASE, VIEW_LIMIT};
+    // the null views follow the memory windows' raw UAVs: SRVs, then UAVs, one of each kind
+    assert_eq!(NULL_VIEW_BASE, super::MEM_HEAP_BASE + crate::gpu::uma::MAX_WINDOWS as u32);
+    assert_eq!(null_view(false, "1D"), Some(NULL_VIEW_BASE));
+    assert_eq!(null_view(false, "2DMS"), Some(NULL_VIEW_BASE + 6));
+    assert_eq!(null_view(true, "1D"), Some(NULL_VIEW_BASE + NULL_SRV_KINDS.len() as u32));
+    assert_eq!(null_view(true, "2DArray"), Some(NULL_VIEW_BASE + NULL_VIEWS - 1));
+    assert_eq!(null_view(true, "2DMS"), None, "no UAV of a multisampled texture");
+    assert_eq!(view_index("s[16]", true, "2DMS"), "s[16]", "a kind without a null view is left as it is");
+    assert!(VIEW_LIMIT >= NULL_VIEW_BASE + NULL_VIEWS);
+
+    let mimg = |name: &'static str, f: &[(&str, u64)]| -> Vec<u8> { encode(name, "ENC_MIMG", f, None).unwrap() };
+    let mut code = Vec::new();
+    // 2D: sample, gather, resinfo, load (SRV); store, atomics (UAV)
+    code.extend(mimg("IMAGE_SAMPLE_LZ", &[("VDATA", 10), ("VADDR", 0), ("SRSRC", 4), ("SSAMP", 6), ("DMASK", 0xF), ("DIM", 1)]));
+    code.extend(mimg("IMAGE_GATHER4_LZ", &[("VDATA", 40), ("VADDR", 33), ("SRSRC", 4), ("SSAMP", 6), ("DMASK", 0x1), ("DIM", 1)]));
+    code.extend(mimg("IMAGE_GET_RESINFO", &[("VDATA", 50), ("VADDR", 5), ("SRSRC", 4), ("DMASK", 0xF), ("DIM", 1)]));
+    code.extend(mimg("IMAGE_LOAD", &[("VDATA", 14), ("VADDR", 3), ("SRSRC", 4), ("DMASK", 0x5), ("DIM", 1), ("UNORM", 1)]));
+    code.extend(mimg("IMAGE_STORE", &[("VDATA", 6), ("VADDR", 37), ("SRSRC", 8), ("DMASK", 0x1), ("DIM", 1), ("UNORM", 1)]));
+    code.extend(mimg("IMAGE_ATOMIC_UMAX", &[("VDATA", 7), ("VADDR", 35), ("SRSRC", 10), ("DMASK", 0x1), ("DIM", 1), ("UNORM", 1)]));
+    code.extend(mimg("IMAGE_ATOMIC_INC", &[("VDATA", 39), ("VADDR", 35), ("SRSRC", 12), ("DMASK", 0x1), ("DIM", 1), ("UNORM", 1)]));
+    // 3D and cube samples, a 2D array store
+    code.extend(mimg("IMAGE_SAMPLE_LZ", &[("VDATA", 20), ("VADDR", 0), ("SRSRC", 4), ("SSAMP", 6), ("DMASK", 0x1), ("DIM", 2)]));
+    code.extend(mimg("IMAGE_SAMPLE_LZ", &[("VDATA", 24), ("VADDR", 0), ("SRSRC", 4), ("SSAMP", 6), ("DMASK", 0x1), ("DIM", 3)]));
+    code.extend(mimg("IMAGE_STORE", &[("VDATA", 6), ("VADDR", 37), ("SRSRC", 8), ("DMASK", 0x1), ("DIM", 5), ("UNORM", 1)]));
+    code.extend(encode("S_ENDPGM", "ENC_SOPP", &[], None).unwrap());
+    let t = translate(&code, &Options::default()).unwrap();
+    assert!(t.complete(), "{:?}", t.unsupported);
+
+    // every image view index goes through the clamp (the memory windows' own lookup is not one)
+    let lookups: Vec<&str> = t.hlsl.split("ResourceDescriptorHeap[NonUniformResourceIndex(").skip(1).collect();
+    assert!(!lookups.is_empty());
+    for l in &lookups {
+        assert!(l.starts_with("((") && l.contains(&format!(") < {VIEW_LIMIT}u ? (")), "an image view index without the clamp: {}", &l[..l.len().min(80)]);
+    }
+    for (uav, kind) in [(false, "2D"), (false, "3D"), (false, "CubeArray"), (true, "2D"), (true, "2DArray")] {
+        let null = null_view(uav, kind).unwrap();
+        assert!(t.hlsl.contains(&format!(" : {null}u)")), "no null {} of kind {kind}", if uav { "UAV" } else { "SRV" });
+    }
+    // the UAV of a T# is at word 0 + 1, compared as such
+    assert!(t.hlsl.contains(" + 1u) < 1000000u ? ("));
+
+    if super::dxc::location().is_err() {
+        runner::skip_test("no DXC");
+        return;
+    }
+    super::dxc::compile(&t.hlsl, "main", "cs_6_6", &[]).unwrap_or_else(|e| panic!("{e}\n{}", t.hlsl));
+}
+
 #[test]
 fn dxc_mesh_shader_probe() {
     use super::dxc;
