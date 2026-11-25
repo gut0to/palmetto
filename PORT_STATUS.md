@@ -203,3 +203,9 @@ Regression tests were added afterwards (25/11/2026). Each runs in a child proces
 - The full `.\scripts\test.ps1` suite was not run for this change. The `console_list::close` dispatch guard has no automated test.
 
 AI-assisted: AI tools audited the heap exhaustion path, added the runtime submission guard and the regression tests (Claude Code with Claude Opus 5.5). Gameplay and the exhaustion behavior remain unverified on the target desktop.
+
+## Descriptor index audit diagnostic
+
+With `XCL_TRACE_FRAME`, the view heap census now warns about image T# words in shared-heap view heaps whose PC index (SRV at `index`, UAV at `index + 1`) lies past the shared heap. This is the first step of the descriptor-index audit in `docs/VICTORY_FORK_COMPARISON.md`: capture whether out-of-range indices occur on the target before designing a shader-side clamp to a typed null slot. It changes no rendering behavior and is independently written; no fork code was used.
+
+- `cargo test -p xcl --lib -- console_heap`: 6 passed, 0 failed (includes `image_indices_past_the_shared_heap`). The full suite was not run. Not validated on the RX 6600 or with game data.

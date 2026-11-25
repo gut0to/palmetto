@@ -475,10 +475,20 @@ pub fn copy_words(src: &Slot, dst: &Slot) {
     }
 }
 
+/// Whether an image T# with PC index `index` (its SRV; its UAV at `index + 1`) names a
+/// descriptor past a shared heap of `cap` descriptors – a shader reading it would index
+/// `ResourceDescriptorHeap` out of bounds (the descriptor-index audit, docs/VICTORY_FORK_COMPARISON.md).
+fn past_shared_heap(index: u32, cap: u32) -> bool {
+    index >= cap.saturating_sub(1)
+}
+
 /// `XCL_TRACE_FRAME`: what the slots of each shader-visible view heap hold – images whose
 /// PC index is the slot's own (made or copied through the device) or another (copied by the
-/// title itself, as memory), buffers, empty.
+/// title itself, as memory), buffers, empty – and, for heaps in the shared heap, images whose
+/// index lies past it.
 pub fn census() {
+    // the shared heap's size, read before HEAPS is locked (`slot` locks HEAPS, then GLOBAL)
+    let cap = GLOBAL.lock().unwrap().as_ref().map(|g| g.cap);
     let heaps = HEAPS.lock().unwrap();
     // samplers: S# word 3 [11:0] is the PC index in the sampler heap the slot belongs to
     for h in heaps.iter().filter(|h| h.sampler) {
@@ -505,8 +515,11 @@ pub fn census() {
         );
     }
     for h in heaps.iter().filter(|h| !h.sampler) {
-        let (mut empty, mut own, mut other, mut buffers) = (0u32, 0u32, 0u32, 0u32);
+        let (mut empty, mut own, mut other, mut buffers, mut past) = (0u32, 0u32, 0u32, 0u32, 0u32);
         let mut examples: Vec<(u32, u32)> = Vec::new();
+        let mut past_examples: Vec<(u32, u32)> = Vec::new();
+        // only the shared heap's indices are checked: a heap outside it indexes its own PC heap
+        let cap = cap.filter(|_| !h.pages.is_empty());
         let own_index = |k: u32| match h.pages.get((k / PAGE_SLOTS) as usize) {
             Some(&f) if f != UNMAPPED => f + 2 * (k % PAGE_SLOTS),
             _ => 2 * k,
@@ -516,6 +529,12 @@ pub fn census() {
             if w.iter().all(|&x| x == 0) {
                 empty += 1;
             } else if w[3] >> 28 >= 8 {
+                if cap.is_some_and(|c| past_shared_heap(w[0], c)) {
+                    past += 1;
+                    if past_examples.len() < 8 {
+                        past_examples.push((k, w[0]));
+                    }
+                }
                 if w[0] == own_index(k) {
                     own += 1;
                 } else {
@@ -534,6 +553,13 @@ pub fn census() {
             h.n,
             if h.visible { "shader visible" } else { "CPU only" }
         );
+        if past > 0 {
+            crate::xlog_warn!(
+                "frame trace: view heap {:#x}: {past} images index past the shared heap of {} descriptors (slot, index: {past_examples:?})",
+                h.obj,
+                cap.unwrap_or(0)
+            );
+        }
     }
 }
 
@@ -565,6 +591,18 @@ mod tests {
         assert_eq!(take_range(&mut free, &mut next, 100, 20), Some(80));
         assert_eq!(take_range(&mut free, &mut next, 100, 10), Some(30));
         assert!(free.is_empty());
+    }
+
+    /// An image T# names its SRV at `index` and its UAV at `index + 1`: both must lie in the
+    /// shared heap, so the last index whose pair fits is `cap - 2`.
+    #[test]
+    fn image_indices_past_the_shared_heap() {
+        assert!(!past_shared_heap(0, 1024));
+        assert!(!past_shared_heap(1022, 1024), "SRV 1022 and UAV 1023 are the heap's last pair");
+        assert!(past_shared_heap(1023, 1024), "its UAV would be descriptor 1024");
+        assert!(past_shared_heap(1024, 1024));
+        assert!(past_shared_heap(u32::MAX, GLOBAL_MAX));
+        assert!(!past_shared_heap(GLOBAL_MAX - 2, GLOBAL_MAX));
     }
 
     #[test]
