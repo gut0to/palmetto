@@ -289,6 +289,11 @@ pub(super) unsafe extern "system" fn execute_indirect(this: *mut c_void, sig: us
         }
         return fresh_indirect_arguments(this, || pc(this, sig, max, args, args_off, count_buf, count_off));
     }
+    if super::console_heap::shared_heap_exhausted() {
+        count(if gfx { DRAWS_SKIPPED } else { DISPATCHES_SKIPPED });
+        super::console_heap::warn_blocked_submission("ExecuteIndirect");
+        return;
+    }
     if ROOT_SIGNATURES.lock().unwrap().as_ref().is_some_and(|s| s.contains(&sig)) {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if N.fetch_add(1, Ordering::Relaxed) < 4 {
@@ -521,6 +526,11 @@ unsafe fn graphics_bound(this: *mut c_void) -> Option<ID3D12GraphicsCommandList>
             list.SetGraphicsRootSignature(r);
         }
         return Some(list);
+    }
+    if super::console_heap::shared_heap_exhausted() {
+        count(DRAWS_SKIPPED);
+        super::console_heap::warn_blocked_submission("draw");
+        return None;
     }
     if super::present::trace_frame() {
         trace_ui_draw(this, pso);
@@ -811,6 +821,11 @@ pub(super) unsafe extern "system" fn dispatch(this: *mut c_void, x: u32, y: u32,
             crate::xlog_warn!("D3D12.X: Dispatch with a pipeline that has no translated console shader ({pso:#x}) skipped");
         }
         count(DISPATCHES_SKIPPED);
+        return;
+    }
+    if super::console_heap::shared_heap_exhausted() {
+        count(DISPATCHES_SKIPPED);
+        super::console_heap::warn_blocked_submission("dispatch");
         return;
     }
     match translated_dispatch(this, list, pso, x, y, z) {
@@ -1438,6 +1453,108 @@ void main(uint t : SV_GroupIndex) {
         real::forget_pso_for_test(real_ok);
         real::forget_pso_for_test(standin_fail);
         assert!(!real::is_console_compute(standin_fail), "a released pipeline's address does not stay a console one");
+    }
+
+    /// Once the shared descriptor heap is exhausted, translated Dispatch, draw and ExecuteIndirect
+    /// are skipped before anything reaches the PC list (their shaders may carry a fallback view
+    /// index that names an unrelated descriptor); a native PC pipeline still runs. Runs in a
+    /// child process: the exhausted state is process-wide and would block other tests' work.
+    #[test]
+    fn translated_work_is_skipped_once_the_shared_heap_is_exhausted() {
+        use super::super::console_heap;
+        const CHILD: &str = "XCL_TEST_EXHAUSTED_HEAP_SUBMISSIONS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "hle::d3d12x::bind::tests::translated_work_is_skipped_once_the_shared_heap_is_exhausted", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        static DRAW_CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn fake_draw(_this: *mut c_void, _vertices: u32, _instances: u32, _first_vertex: u32, _first_instance: u32) {
+            DRAW_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut orig_vt = [0usize; 64];
+        orig_vt[1] = fake_add_ref as usize;
+        orig_vt[2] = fake_release as usize;
+        orig_vt[12] = fake_draw as usize;
+        orig_vt[14] = fake_dispatch as usize;
+        orig_vt[25] = fake_set_pso as usize;
+        orig_vt[29] = fake_set_compute_rs as usize;
+        orig_vt[41] = fake_set_compute_uav as usize;
+        orig_vt[59] = fake_execute_indirect as usize;
+        // extended vtable as `real::orig_fn` expects it (see the async compute test)
+        let mut ext_vt = vec![0usize; 65];
+        ext_vt[0] = orig_vt.as_ptr() as usize;
+        ext_vt[1..].copy_from_slice(&orig_vt);
+        let fake = Box::new(FakeAdoptedList {
+            // SAFETY: `ext_vt` has 65 elements so `.add(1)` points to slot 0 with `orig_vt` at `-1`.
+            vt: unsafe { ext_vt.as_ptr().add(1) },
+            refs: AtomicUsize::new(1),
+            dispatch_calls: AtomicUsize::new(0),
+            set_compute_rs_calls: AtomicUsize::new(0),
+            set_compute_uav_calls: AtomicUsize::new(0),
+            set_pso_calls: AtomicUsize::new(0),
+            execute_indirect_calls: AtomicUsize::new(0),
+        });
+        let list_ptr = &*fake as *const FakeAdoptedList as *mut c_void;
+        let (compute, graphics, native) = (0x7300_0001usize, 0x7300_0002usize, 0x7300_0003usize);
+        let (allocator, sig) = (0x7300_0100usize, 0x7300_00F0usize);
+        real::register_translated_compute_for_test(compute);
+        real::register_translated_graphics_for_test(graphics);
+        console_heap::mark_shared_heap_exhausted_for_test();
+        assert!(console_heap::shared_heap_exhausted());
+
+        // a translated compute pipeline: Dispatch and ExecuteIndirect
+        reset(list_ptr, allocator, compute);
+        let (before, refused) = (counts_snapshot(), console_heap::blocked_submissions_for_test());
+        unsafe {
+            dispatch(list_ptr, 1, 1, 1);
+            execute_indirect(list_ptr, sig, 1, 0, 0, 0, 0);
+        }
+        let after = counts_snapshot();
+        assert_eq!(after[DISPATCHES], before[DISPATCHES]);
+        assert_eq!(after[DISPATCHES_SKIPPED], before[DISPATCHES_SKIPPED] + 2);
+        assert_eq!(console_heap::blocked_submissions_for_test(), refused + 2, "both were refused for the exhausted heap");
+        assert_eq!(fake.dispatch_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(fake.execute_indirect_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(fake.set_compute_rs_calls.load(Ordering::Relaxed), 0, "XCL's ABI root signature must not be bound");
+        assert_eq!(fake.set_compute_uav_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(fake.set_pso_calls.load(Ordering::Relaxed), 0);
+
+        // a translated graphics pipeline: DrawInstanced and ExecuteIndirect
+        reset(list_ptr, allocator, graphics);
+        let (before, refused) = (counts_snapshot(), console_heap::blocked_submissions_for_test());
+        unsafe {
+            draw_instanced(list_ptr, 3, 1, 0, 0);
+            execute_indirect(list_ptr, sig, 1, 0, 0, 0, 0);
+        }
+        let after = counts_snapshot();
+        assert_eq!(after[DRAWS], before[DRAWS]);
+        assert_eq!(after[DRAWS_SKIPPED], before[DRAWS_SKIPPED] + 2);
+        assert_eq!(console_heap::blocked_submissions_for_test(), refused + 2, "both were refused for the exhausted heap");
+        assert_eq!(DRAW_CALLS.load(Ordering::Relaxed), 0);
+        assert_eq!(fake.execute_indirect_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(fake.set_pso_calls.load(Ordering::Relaxed), 0);
+
+        // a native PC pipeline still reaches the PC calls
+        reset(list_ptr, allocator, native);
+        let (before, refused) = (counts_snapshot(), console_heap::blocked_submissions_for_test());
+        unsafe {
+            execute_indirect(list_ptr, sig, 1, 0, 0, 0, 0);
+            draw_instanced(list_ptr, 3, 1, 0, 0);
+        }
+        let after = counts_snapshot();
+        assert_eq!(fake.execute_indirect_calls.load(Ordering::Relaxed), 1, "a native PC pipeline must still reach the PC ExecuteIndirect");
+        assert_eq!(DRAW_CALLS.load(Ordering::Relaxed), 1, "a native PC pipeline must still draw");
+        assert_eq!(after[DRAWS_PC], before[DRAWS_PC] + 1);
+        assert_eq!(console_heap::blocked_submissions_for_test(), refused);
+
+        forget(list_ptr);
+        real::forget_pso_for_test(compute);
+        real::forget_pso_for_test(graphics);
     }
 
     #[test]

@@ -185,3 +185,21 @@ Validation ran on the development notebook with Intel Iris Xe, not the RX 6600:
 - The `XCL_SAMPLE_*` variables were unset, so tests requiring game samples were skipped.
 
 Review caught and fixed two integration issues before the merge: the parallel zlib path now matches sequential error handling when `intermediate_size` is zero, while the existing explicit-size case still zero-pads the destination; and the tile allocator rechecks cooling after each heap attempt, including a failed `CreateHeap`, before failing the batch. Regression tests cover both. The upstream allocator also removed `tile_mappings_for`, so a test-only helper was restored for the cubemap identity test. The RX 6600 is still not tested, and these results do not establish gameplay or streaming stability on the target desktop. AI-assisted: AI tools helped reconcile upstream changes, preserve the Palmetto-specific behavior, and run validation.
+
+## Shared descriptor heap exhaustion guard
+
+When a lazy page reservation in the shared shader-visible view heap fails, `slot()` cannot provide a valid global SRV/UAV pair. Its fallback index can point beyond the bound heap or at an unrelated descriptor, while the title's mirrored heap is CPU-only. `develop` now records this exhaustion and skips subsequent translated draws, dispatches, and translated `ExecuteIndirect` submissions with a bounded log warning. Native PC pipeline submissions remain available. This fail-closed guard favors avoiding invalid GPU descriptor reads over continuing with corrupted views; it does not increase the shared heap capacity or reclaim pages.
+
+Validation on the development notebook with Intel Iris Xe, not the target RX 6600:
+
+- `cargo build --release --workspace --jobs 4`: completed successfully in 3m24s. The linker emitted the existing `testgame-mw` message; there were no build errors.
+- Tests were not run for this change at first. No game data or gameplay run was available.
+
+Regression tests were added afterwards (25/11/2026). Each runs in a child process because the exhausted state is process-wide:
+
+- `console_heap::tests::a_failed_reservation_leaves_the_shared_heap_exhausted`: a reservation that does not fit marks the heap exhausted; a heap filled exactly does not; released room is reused but does not clear the state; every refused submission is counted.
+- `bind::tests::translated_work_is_skipped_once_the_shared_heap_is_exhausted`: with a fake adopted command list, translated `Dispatch`, `DrawInstanced`, and `ExecuteIndirect` (compute and graphics) reach no PC call and bind no XCL ABI root signature; a native PC pipeline still reaches the PC `ExecuteIndirect` and `DrawInstanced`.
+- `cargo test -p xcl --lib -- exhausted`: 2 passed, 0 failed, 952 filtered out. With the `dispatch` guard temporarily disabled, the `bind` test failed (1 refusal counted instead of 2) and passed again once restored.
+- The full `.\scripts\test.ps1` suite was not run for this change. The `console_list::close` dispatch guard has no automated test.
+
+AI-assisted: AI tools audited the heap exhaustion path, added the runtime submission guard and the regression tests (Claude Code with Claude Opus 5.5). Gameplay and the exhaustion behavior remain unverified on the target desktop.

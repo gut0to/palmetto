@@ -92,6 +92,10 @@ unsafe impl Send for Global {}
 
 static GLOBAL: Mutex<Option<Global>> = Mutex::new(None);
 static GLOBAL_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A title view could not be placed in the bound shared heap. Console shaders may still carry
+/// its fallback index, so translated GPU work must stop before it can read an unrelated slot.
+static GLOBAL_EXHAUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BLOCKED_SUBMISSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// descriptors of the shared heap at most (the GPU may take more: OPTIONS19)
 const GLOBAL_MAX: u32 = 1 << 21;
@@ -210,13 +214,34 @@ fn reserve_global(count: u32) -> Option<u32> {
     let (cap, mut next) = (s.cap, s.next);
     let r = take_range(&mut s.free, &mut next, cap, count);
     s.next = next;
-    if r.is_none() {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-            crate::xlog_warn!("console descriptor heaps: the shared heap ({cap}) is full – shaders do not see the views of slots past it");
-        }
+    if r.is_none() && !GLOBAL_EXHAUSTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::xlog_error!("console descriptor heaps: shared heap ({cap}) exhausted; translated draws and dispatches are disabled to avoid unmapped descriptor access");
     }
     r
+}
+
+/// Whether a console view failed to get a place in the shared shader-visible heap.
+pub fn shared_heap_exhausted() -> bool {
+    GLOBAL_EXHAUSTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Log a bounded number of submissions refused after shared-heap exhaustion.
+pub fn warn_blocked_submission(operation: &str) {
+    if BLOCKED_SUBMISSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
+        crate::xlog_warn!("D3D12.X: translated {operation} skipped because the shared descriptor heap is exhausted");
+    }
+}
+
+/// Tests: mark the shared heap exhausted without filling it (a process of its own: it stays so).
+#[cfg(test)]
+pub(super) fn mark_shared_heap_exhausted_for_test() {
+    GLOBAL_EXHAUSTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Tests: submissions refused so far for an exhausted shared heap (`warn_blocked_submission`).
+#[cfg(test)]
+pub(super) fn blocked_submissions_for_test() -> u32 {
+    BLOCKED_SUBMISSIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The place in the shared heap of the page slot `k` of `h` is in – (index of the page's
@@ -586,6 +611,57 @@ mod tests {
             assert!(UNLOCKED.load(Ordering::Relaxed), "device callback ran while GLOBAL was locked");
             *GLOBAL.lock().unwrap() = None;
         }
+    }
+
+    /// A reservation that does not fit marks the shared heap exhausted, and room released later
+    /// does not clear it: T# words written with a slot's fallback index may still be in title
+    /// memory. A heap filled exactly is not exhausted. Runs in a child process, since the
+    /// exhausted state is process-wide and blocks translated work for good.
+    #[test]
+    fn a_failed_reservation_leaves_the_shared_heap_exhausted() {
+        const CHILD: &str = "XCL_TEST_SHARED_HEAP_EXHAUSTED_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "hle::d3d12x::console_heap::tests::a_failed_reservation_leaves_the_shared_heap_exhausted", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        use std::ffi::c_void;
+        use std::sync::atomic::Ordering;
+        #[repr(C)]
+        struct Object { vt: *const usize }
+        unsafe extern "system" fn retain(_this: *mut c_void) -> u32 { 1 }
+        let mut vt = [0usize; 3];
+        vt[1] = retain as usize;
+        vt[2] = retain as usize;
+        let mut device = Object { vt: vt.as_ptr() };
+        let mut heap = Object { vt: vt.as_ptr() };
+        unsafe {
+            *GLOBAL.lock().unwrap() = Some(Global {
+                dev: ID3D12Device::from_raw(&mut device as *mut _ as *mut c_void),
+                heap: ID3D12DescriptorHeap::from_raw(&mut heap as *mut _ as *mut c_void),
+                cpu: 0x1000, gpu: 0x2000, inc: 32, cap: 16,
+                next: 0, free: Vec::new(),
+            });
+        }
+        assert!(!shared_heap_exhausted());
+        assert_eq!(reserve_global(8), Some(0));
+        assert_eq!(reserve_global(8), Some(8));
+        assert!(!shared_heap_exhausted(), "a heap filled exactly is not exhausted");
+        assert_eq!(reserve_global(2), None);
+        assert!(shared_heap_exhausted(), "a reservation that does not fit must mark the heap exhausted");
+        release_global(0, 8);
+        assert_eq!(reserve_global(8), Some(0), "released room is still reused");
+        assert!(shared_heap_exhausted(), "released room must not clear the exhausted state");
+        let before = BLOCKED_SUBMISSIONS.load(Ordering::Relaxed);
+        for _ in 0..6 {
+            warn_blocked_submission("draw");
+        }
+        assert_eq!(BLOCKED_SUBMISSIONS.load(Ordering::Relaxed), before + 6, "every refused submission is counted (only the first few are logged)");
+        *GLOBAL.lock().unwrap() = None;
     }
 
     #[test]

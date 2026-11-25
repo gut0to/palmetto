@@ -823,6 +823,11 @@ pub unsafe fn close(obj: *mut c_void) -> Result<Translation, String> {
                             out.skipped_dispatches += 1;
                             continue;
                         }
+                        if super::console_heap::shared_heap_exhausted() {
+                            out.skipped_dispatches += 1;
+                            super::console_heap::warn_blocked_submission("console-list dispatch");
+                            continue;
+                        }
                         let user_sgprs = super::real::pso_user_sgprs(real);
                         let inline = layout.as_ref().map_or(0, |l| inline_for(l, user_sgprs) as usize).min(table.len());
                         let table_at = uma_copy(st, &table[inline..]).ok_or("UMA: argument table")?;
