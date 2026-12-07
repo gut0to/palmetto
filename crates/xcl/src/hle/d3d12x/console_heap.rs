@@ -97,8 +97,10 @@ static GLOBAL_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 static GLOBAL_EXHAUSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BLOCKED_SUBMISSIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// descriptors of the shared heap at most (the GPU may take more: OPTIONS19)
-const GLOBAL_MAX: u32 = 1 << 21;
+/// descriptors of the shared heap at most: what translated programs may index for an image
+/// (`recomp::VIEW_LIMIT`; the GPU may take more: OPTIONS19). A view past it would be out of
+/// their reach – they name a null view instead.
+const GLOBAL_MAX: u32 = crate::gpu::recomp::VIEW_LIMIT;
 
 /// view slots per page of a heap's place in the shared heap (2 PC descriptors each)
 pub const PAGE_SLOTS: u32 = 256;
@@ -133,8 +135,11 @@ fn take_range(free: &mut Vec<(u32, u32)>, next: &mut u32, cap: u32, count: u32) 
 /// made) – view heaps then keep their own.
 pub unsafe fn shared_heap(dev: &ID3D12Device) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
-    let mut g = GLOBAL.lock().unwrap();
-    if g.is_none() {
+    let (cpu, inc) = {
+        let mut g = GLOBAL.lock().unwrap();
+        if g.is_some() {
+            return true;
+        }
         if GLOBAL_FAILED.load(Relaxed) {
             return false;
         }
@@ -145,6 +150,10 @@ pub unsafe fn shared_heap(dev: &ID3D12Device) -> bool {
             1_000_000
         };
         let cap = max.min(GLOBAL_MAX);
+        if cap < GLOBAL_MAX {
+            // translated programs clamp image indices to `VIEW_LIMIT`, not to this heap
+            crate::xlog_warn!("console descriptor heaps: the device takes {cap} view descriptors in a shader-visible heap, below the {GLOBAL_MAX} translated shaders assume – an image index between them is not caught");
+        }
         let d = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: cap, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0 };
         let heap: ID3D12DescriptorHeap = match dev.CreateDescriptorHeap(&d) {
             Ok(h) => h,
@@ -155,19 +164,88 @@ pub unsafe fn shared_heap(dev: &ID3D12Device) -> bool {
             }
         };
         crate::xlog_info!("console descriptor heaps: one shader-visible PC heap of {cap} view descriptors for all of them");
+        let (cpu, inc) = (heap.GetCPUDescriptorHandleForHeapStart().ptr as u64, dev.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV));
         *g = Some(Global {
             dev: dev.clone(),
-            cpu: heap.GetCPUDescriptorHandleForHeapStart().ptr as u64,
+            cpu,
             gpu: heap.GetGPUDescriptorHandleForHeapStart().ptr,
-            inc: dev.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
+            inc,
             heap,
             cap,
-            // the memory windows' raw UAVs (`set_window_views`) come first
-            next: crate::gpu::recomp::MEM_HEAP_BASE + crate::gpu::uma::MAX_WINDOWS as u32,
+            // the memory windows' raw UAVs (`set_window_views`) and the typed null views come first
+            next: crate::gpu::recomp::NULL_VIEW_BASE + crate::gpu::recomp::NULL_VIEWS,
             free: Vec::new(),
         });
-    }
+        (cpu, inc)
+    };
+    // The device may be adopted: its view hooks re-enter descriptor bookkeeping (GLOBAL unlocked).
+    null_views(dev, cpu, inc);
     true
+}
+
+/// The typed null views translated programs name for an image whose index lies past
+/// `recomp::VIEW_LIMIT` (`recomp::null_view`), in the shared heap at `cpu` (increment `inc`):
+/// reads give 0, writes are dropped.
+unsafe fn null_views(dev: &ID3D12Device, cpu: u64, inc: u32) {
+    use crate::gpu::recomp::{null_view, NULL_SRV_KINDS, NULL_UAV_KINDS};
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R8G8B8A8_UNORM};
+    let at = |i: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: (cpu + i as u64 * inc as u64) as usize };
+    for kind in NULL_SRV_KINDS {
+        let Some(i) = null_view(false, kind) else { continue };
+        let mut v = D3D12_SHADER_RESOURCE_VIEW_DESC { Format: DXGI_FORMAT_R8G8B8A8_UNORM, Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, ..Default::default() };
+        match kind {
+            "1D" => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
+                v.Anonymous.Texture1D = D3D12_TEX1D_SRV { MipLevels: 1, ..Default::default() };
+            }
+            "2D" => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                v.Anonymous.Texture2D = D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() };
+            }
+            "3D" => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+                v.Anonymous.Texture3D = D3D12_TEX3D_SRV { MipLevels: 1, ..Default::default() };
+            }
+            "CubeArray" => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+                v.Anonymous.TextureCubeArray = D3D12_TEXCUBE_ARRAY_SRV { MipLevels: 1, NumCubes: 1, ..Default::default() };
+            }
+            "1DArray" => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1DARRAY;
+                v.Anonymous.Texture1DArray = D3D12_TEX1D_ARRAY_SRV { MipLevels: 1, ArraySize: 1, ..Default::default() };
+            }
+            "2DArray" => {
+                v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                v.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_SRV { MipLevels: 1, ArraySize: 1, ..Default::default() };
+            }
+            "2DMS" => v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS,
+            _ => continue,
+        }
+        dev.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&v), at(i));
+    }
+    for kind in NULL_UAV_KINDS {
+        let Some(i) = null_view(true, kind) else { continue };
+        // R32_UINT: also the view atomics take
+        let mut v = D3D12_UNORDERED_ACCESS_VIEW_DESC { Format: DXGI_FORMAT_R32_UINT, ..Default::default() };
+        match kind {
+            "1D" => v.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D,
+            "2D" => v.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D,
+            "3D" => {
+                v.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+                v.Anonymous.Texture3D = D3D12_TEX3D_UAV { WSize: 1, ..Default::default() };
+            }
+            "1DArray" => {
+                v.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1DARRAY;
+                v.Anonymous.Texture1DArray = D3D12_TEX1D_ARRAY_UAV { ArraySize: 1, ..Default::default() };
+            }
+            "2DArray" => {
+                v.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+                v.Anonymous.Texture2DArray = D3D12_TEX2D_ARRAY_UAV { ArraySize: 1, ..Default::default() };
+            }
+            _ => continue,
+        }
+        dev.CreateUnorderedAccessView(None::<&ID3D12Resource>, None::<&ID3D12Resource>, Some(&v), at(i));
+    }
 }
 
 static WINDOW_VIEWS_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -702,6 +780,63 @@ mod tests {
         *GLOBAL.lock().unwrap() = None;
     }
 
+    /// The typed null views translated programs name past `VIEW_LIMIT` are views the D3D12 debug
+    /// layer takes (it reports a bad view description; the call itself returns nothing). A child
+    /// process: the debug layer is enabled for the whole process. Skipped without the debug layer
+    /// (Windows "Graphics Tools").
+    #[test]
+    fn null_views_are_valid_for_the_debug_layer() {
+        const CHILD: &str = "XCL_TEST_NULL_VIEWS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "hle::d3d12x::console_heap::tests::null_views_are_valid_for_the_debug_layer", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            print!("{}", String::from_utf8_lossy(&output.stdout));
+            return;
+        }
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Dxgi::*;
+        static ERRORS: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn on_message(_category: D3D12_MESSAGE_CATEGORY, severity: D3D12_MESSAGE_SEVERITY, _id: D3D12_MESSAGE_ID, text: windows::core::PCSTR, _context: *mut std::ffi::c_void) {
+            if severity == D3D12_MESSAGE_SEVERITY_ERROR || severity == D3D12_MESSAGE_SEVERITY_CORRUPTION {
+                ERRORS.fetch_add(1, Ordering::Relaxed);
+                eprintln!("debug layer: {}", unsafe { text.to_string() }.unwrap_or_default());
+            }
+        }
+        unsafe {
+            let mut debug: Option<ID3D12Debug> = None;
+            if windows::Win32::Graphics::Direct3D12::D3D12GetDebugInterface(&mut debug).is_err() {
+                println!("no D3D12 debug layer – skipping");
+                return;
+            }
+            let Some(debug) = debug else { return };
+            debug.EnableDebugLayer();
+            let mut dev: Option<ID3D12Device> = None;
+            if D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut dev).is_err() {
+                let factory: IDXGIFactory4 = CreateDXGIFactory1().expect("DXGI factory");
+                let warp: IDXGIAdapter = factory.EnumWarpAdapter().expect("WARP");
+                D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut dev).expect("WARP D3D12 device");
+            }
+            let dev = dev.expect("D3D12 device");
+            let Ok(q) = dev.cast::<ID3D12InfoQueue1>() else {
+                println!("no ID3D12InfoQueue1 – skipping");
+                return;
+            };
+            let mut cookie = 0u32;
+            q.RegisterMessageCallback(Some(on_message), D3D12_MESSAGE_CALLBACK_FLAG_NONE, std::ptr::null_mut(), &mut cookie).expect("debug message callback");
+            let n = crate::gpu::recomp::NULL_VIEW_BASE + crate::gpu::recomp::NULL_VIEWS;
+            let d = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, NumDescriptors: n, Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, NodeMask: 0 };
+            let heap: ID3D12DescriptorHeap = dev.CreateDescriptorHeap(&d).expect("descriptor heap");
+            null_views(&dev, heap.GetCPUDescriptorHandleForHeapStart().ptr as u64, dev.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV));
+            assert_eq!(ERRORS.load(Ordering::Relaxed), 0, "the debug layer rejected a null view");
+            println!("null views checked by the debug layer");
+        }
+    }
+
     #[test]
     fn slots_copy_and_release() {
         let Some(u) = crate::gpu::uma::get() else { return };
@@ -777,6 +912,7 @@ mod tests {
             assert_eq!(s[0].pc_srv, 0x10_0000, "views are still made in the title's heap");
             assert_eq!(s[3].pc_srv, 0x10_0000 + (2 * (N - 1) * 32) as u64);
             for x in &s {
+                assert!(x.index >= crate::gpu::recomp::NULL_VIEW_BASE + crate::gpu::recomp::NULL_VIEWS, "slot over a null view: {}", x.index);
                 assert!(!seen.contains(&x.index), "two slots share the PC index {}", x.index);
                 seen.push(x.index);
             }

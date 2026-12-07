@@ -29,9 +29,34 @@ impl Lw {
                 }
             },
             None => {
+                // at most the last sampler of a shader-visible heap (`recomp::SAMPLER_LIMIT`)
                 let si = self.andc(s3, 0xFFF);
+                let last = self.c(crate::gpu::recomp::SAMPLER_LIMIT - 1);
+                let si = self.umin(si, last);
                 self.s.heap_sampler(si, has_c, true)
             }
+        }
+    }
+    /// The heap index of a view of `kind` at `index`, as the HLSL path's `recomp::view_index`:
+    /// past `recomp::VIEW_LIMIT`, the typed null view of that kind.
+    fn view_at(&mut self, index: Value, uav: bool, kind: TexKind) -> Value {
+        let name = match kind {
+            TexKind::D1 => "1D",
+            TexKind::D2 => "2D",
+            TexKind::D3 => "3D",
+            TexKind::CubeArray => "CubeArray",
+            TexKind::D1Array => "1DArray",
+            TexKind::D2Array => "2DArray",
+            // MIMG cube T#s are lowered as cube arrays; a plain cube view is never indexed here
+            TexKind::Cube => "",
+        };
+        match crate::gpu::recomp::null_view(uav, name) {
+            Some(null) => {
+                let inside = self.cmpc(Pred::ULt, index, crate::gpu::recomp::VIEW_LIMIT);
+                let null = self.c(null);
+                self.sel(inside, index, null)
+            }
+            None => index,
         }
     }
     fn f3(&mut self, a: [Value; 3], b: [Value; 3], op: fn(&mut Lw, Value, Value) -> Value) -> [Value; 3] {
@@ -458,6 +483,8 @@ impl Lw {
             5 => TexKind::D2Array,
             _ => return err(d, "MIMG dim"),
         };
+        // the SRV a sample / get_lod / get_resinfo reads
+        let srv_at = self.view_at(tw0, false, kind);
 
         if sampling {
             if f("UNORM") != 0 && dim != 3 {
@@ -487,7 +514,7 @@ impl Lw {
             };
             let ps = self.gfx.as_ref().is_some_and(|g| g.ps.is_some());
             let spatial: Vec<Value> = coords[..kind.grads().min(coords.len())].to_vec();
-            let tex = self.s.heap_texture(tw0, kind, false, CompType::F32, 4, true);
+            let tex = self.s.heap_texture(srv_at, kind, false, CompType::F32, 4, true);
             let smp: Sampler = self.mimg_sampler(d.pc, has_c, s3);
             if let Some(o) = ovgpr {
                 // texel offset / size of the sampled mip (0 for lz / gather; else the LOD given, else 0)
@@ -630,7 +657,7 @@ impl Lw {
                 _ => coords[..kind.grads().min(coords.len())].to_vec(),
             };
             let s3 = self.sreg(ssamp + 3);
-            let tex = self.s.heap_texture(tw0, kind, false, CompType::F32, 4, true);
+            let tex = self.s.heap_texture(srv_at, kind, false, CompType::F32, 4, true);
             let smp = self.mimg_sampler(d.pc, false, s3);
             let a = self.s.calculate_lod(tex, smp, &spatial, true);
             let b = self.s.calculate_lod(tex, smp, &spatial, false);
@@ -647,7 +674,7 @@ impl Lw {
 
         if base == "get_resinfo" {
             let mipv = compu(self, 0);
-            let tex = self.s.heap_texture(tw0, kind, false, CompType::F32, 4, true);
+            let tex = self.s.heap_texture(srv_at, kind, false, CompType::F32, 4, true);
             let dims = self.s.get_dimensions(tex.handle, Some(mipv));
             let one = self.c(1);
             let e = |lw: &mut Lw, i: u32| lw.s.m.extract(dims, i);
@@ -677,6 +704,7 @@ impl Lw {
             return err(d, "image_load cube");
         }
         let lkind = if dim == 3 { TexKind::D2Array } else { kind };
+        let load_at = self.view_at(tw0, false, lkind);
         // class of the T# format: 1 uint, 2 sint, 0 float
         let fmt = self.lshrc(tw1, 20);
         let fmt = self.andc(fmt, 0x1FF);
@@ -691,7 +719,7 @@ impl Lw {
                 for (cv, ct) in [(1u32, CompType::U32), (2, CompType::I32), (0, CompType::F32)] {
                     let is = self.cmpc(Pred::Eq, cls, cv);
                     self.guarded(is, &mut |lw| {
-                        let tex: Texture = lw.s.heap_texture(tw0, lkind, false, ct, 4, true);
+                        let tex: Texture = lw.s.heap_texture(load_at, lkind, false, ct, 4, true);
                         let r = lw.s.texture_load(tex, Some(mip), &ic, &[]);
                         for k in 0..4 {
                             let b = lw.bits(r[k]);
@@ -738,6 +766,7 @@ impl Lw {
                     }
                 }
                 let ui = self.addc(tw0, 1);
+                let ui = self.view_at(ui, true, lkind);
                 for (cv, ct) in [(1u32, CompType::U32), (2, CompType::I32), (0, CompType::F32)] {
                     let is = self.cmpc(Pred::Eq, cls, cv);
                     let c = self.land(act, is);
@@ -755,6 +784,7 @@ impl Lw {
                 let (v, cmpv) = (self.vreg(vdata), self.vreg(vdata + 1));
                 let glc = f("GLC") == 1;
                 let ui = self.addc(tw0, 1);
+                let ui = self.view_at(ui, true, lkind);
                 let signed = opn == "smin" || opn == "smax";
                 let ct = if signed { CompType::I32 } else { CompType::U32 };
                 let aop = match opn {
