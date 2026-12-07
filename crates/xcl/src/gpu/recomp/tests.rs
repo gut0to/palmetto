@@ -2886,6 +2886,10 @@ fn image_views_past_the_view_limit_name_null_views() {
         return;
     }
     super::dxc::compile(&t.hlsl, "main", "cs_6_6", &[]).unwrap_or_else(|e| panic!("{e}\n{}", t.hlsl));
+    // the direct DXIL translator lowers the same program with its own clamps (`view_at`,
+    // the sampler `umin`); in tests its container goes through the DXIL validator
+    let o = crate::gpu::dxil::kernel::KernelOptions { wave64: true, split: false, mem_windows: 1, sampler_base: 0 };
+    crate::gpu::dxil::kernel::translate(&code, o).unwrap_or_else(|e| panic!("direct DXIL: {e}"));
 }
 
 #[test]
