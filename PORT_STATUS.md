@@ -216,12 +216,14 @@ Translated programs index the shader-visible heap with T# word 0, which is title
 
 - caps the shared view heap at `recomp::VIEW_LIMIT` = 1 000 000 descriptors (previously up to `1 << 21` where `OPTIONS19` allowed it), so the limit is a device-independent constant and translations, the translated-shader cache keys, and `xcl shaders --precompile` stay valid on every device; a warning is logged if a device reports a smaller heap;
 - creates typed null views right after the memory windows' raw UAVs: SRVs for 1D, 2D, 3D, CubeArray, 1DArray, 2DArray, 2DMS and UAVs (R32_UINT) for 1D, 2D, 3D, 1DArray, 2DArray; shared-heap allocations start after them;
-- emits every image sample, gather, LOD, resinfo, load, store, and atomic index as `(index < 1000000u ? index : null)`, with the UAV compared at word 0 + 1. Valid indices are unchanged.
+- emits every image sample, gather, LOD, resinfo, load, store, and atomic index as `(index < 1000000u ? index : null)`, with the UAV compared at word 0 + 1. Valid indices are unchanged;
+- keeps sampler indices (S# word 3 [11:0], up to 4095) inside a shader-visible sampler heap: lookups are `min(index, 2047)` (`recomp::SAMPLER_LIMIT`, `D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE`), and shader-visible console sampler heaps are created with at least 2048 entries, the padding filled with the zero sampler (point, wrap, mip 0);
+- applies the same view and sampler clamps in the experimental direct-DXIL backend (`gpu/dxil/lower_image.rs`; `TRANSLATOR_VERSION` 7).
 
-Independently written; no fork code was used. Limits: the experimental direct-DXIL backend does not clamp; a 2DMS UAV has no null view; heaps that are not in the shared heap (shared heap creation failed) get no protection beyond the previous behavior; samplers are not clamped. Translated-shader caches are invalidated once because translator sources changed.
+Independently written; no fork code was used. Limits: a 2DMS UAV has no null view; heaps that are not in the shared heap (shared heap creation failed) get no protection beyond the previous behavior; a sampler index past the console heap's own size but under 2048 reads the zero sampler rather than the title's intent. Translated-shader caches are invalidated once because translator sources changed.
 
 Validation on this Windows machine:
 
-- `cargo test -p xcl --lib -- console_heap image_views_past null_view`: 8 passed, 0 failed. `image_views_past_the_view_limit_name_null_views` checks every image lookup is clamped and compiles the HLSL with DXC 1.8.2502.11.
+- `cargo test -p xcl --lib -- console_heap image_views_past null_view`: 8 passed, 0 failed. `image_views_past_the_view_limit_name_null_views` checks every image and sampler lookup is clamped, compiles the HLSL with DXC 1.8.2502.11, and runs the same program through the direct-DXIL translator and the DXIL validator.
 - `null_views_are_valid_for_the_debug_layer` skipped its check: the D3D12 debug layer (Windows Graphics Tools) is not installed here, so the null view descriptions are not yet verified by the debug layer.
 - Not validated on the RX 6600, with game data, or in gameplay.
